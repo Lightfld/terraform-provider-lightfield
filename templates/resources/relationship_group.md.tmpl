@@ -1,0 +1,44 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_relationship_group/resource.tf" }}
+
+## Behavior
+
+- Relationships join a group through `group_key` on [`lightfield_relationship_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/relationship_definition). Reference the group (`lightfield_relationship_group.<name>.key`) so Terraform creates it first.
+- Destroying a group archives every relationship in it, whether or not they are in this configuration, and the plan warns which ones. Creating the group again later doesn't restore them; each has to be created again too.
+- Built-in object types are written with their `$`. Without it, `object_type = "account"` means a custom object whose slug is `account`; the plan warns, since that is usually a missing `$`. `related_object_type` refuses the bare form instead, because there the API reads it as the built-in.
+- For a custom object, set `object_type` and `related_object_type` from the object resource (`lightfield_object_definition.<name>.slug`) rather than repeating the slug, so Terraform creates the type first. With a repeated string the provider waits up to 15 seconds for the type to exist before giving up.
+- Nothing can be created or changed on an archived custom object type; restore the type first.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import a group as `<object_type>/<key>`, using the object type it is declared from. An archived group can't be imported; a resource with its key restores it on apply instead. The [`lightfield_relationship_group` list resource](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/list-resources/relationship_group) finds existing groups with `terraform query` (Terraform 1.14 and later).
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}

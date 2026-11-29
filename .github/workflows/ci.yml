@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # the unit tests drive a real terraform binary; the wrapper script breaks that
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.x
+          terraform_wrapper: false
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Format
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # against in-process fake servers: no API key or backend needed
+      - name: Test
+        run: go test ./...
+
+      # docs/ is generated from the schema, templates/ and examples/
+      - name: Docs
+        run: |
+          terraform fmt -check -recursive examples/
+          go tool tfplugindocs generate --provider-name lightfield
+          git diff --exit-code docs/
+          untracked="$(git ls-files --others --exclude-standard docs/)"
+          if [ -n "$untracked" ]; then
+            echo "Run make docs and commit:"
+            echo "$untracked"
+            exit 1
+          fi

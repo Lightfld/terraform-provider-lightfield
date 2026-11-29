@@ -1,0 +1,67 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires the automations entitlement and an API key whose user is a workspace owner or admin, with `automations:read`, `automations:create`, `automations:update` and `automations:delete`. API scopes granted to a step must be held by the key itself.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_automation/resource.tf" }}
+
+## Behavior
+
+### Pausing
+
+- `paused` pauses and resumes the automation. The API creates automations live, so a new automation with `paused = true` is live for a moment before it is paused. If that pause fails, the apply errors and the next apply replaces the automation with a paused one.
+- Applying a change while pausing pauses first, so the new version never runs live. Applying a change while resuming resumes last.
+
+### Updates
+
+- Only changed top-level attributes are sent. Each is replaced whole: changing `triggers` drops webhook example payloads set in the app, and changing `steps` replaces every step. Inputs, skills and files set in the app aren't managed here.
+- Without `model` or `run_as`, the API uses `auto` and `WORKSPACE` on creation, and the current values are kept afterwards. A model the workspace can't choose fails with 422.
+- Not representable here, so they show as a change that Terraform overwrites: `SLEEP` durations written as templates in the app, and `run_as` set to `FROM_INPUT` in the app.
+
+### Triggers
+
+- `object_type` on a trigger is `$account`, `$contact`, `$opportunity`, `$meeting`, `$task`, `$note` (`$email` for `RECORD_CREATED` only) or a custom object's slug, the same spelling the definition resources use, so `lightfield_attribute_definition.x.object_type` can be passed straight in. Without the `$`, a name such as `account` means a custom object with that slug, and the plan warns about it. IDs and prefixed forms are refused at plan time.
+- `watched_fields` takes field keys (`$name` for a built-in field, a custom field's key), not IDs. A built-in field written without its `$` is refused by the API. Reference the field resource (`lightfield_attribute_definition.x.key`) so Terraform creates the field first. Leave `watched_fields`, `watched_relationships` and `permissions` out rather than setting them to `[]`.
+- `watched_relationships` takes relationship keys; reference `lightfield_relationship_definition.x.key` for custom ones. `direction` (`SOURCE` / `DESTINATION`) is required only for a relationship between two records of the same type; otherwise the API works it out and returns it. Watches added in the app show up as a change that removes them.
+- Archiving a field or custom object that an automation still watches isn't refused, and the automation keeps the watch and stays editable. Its `triggers` can't be changed, though, until the watch is removed or the definition restored, so remove the watch in the same apply.
+- A `SCHEDULED` trigger runs at most hourly. Two `SLEEP` steps can't be consecutive.
+
+### Webhook URL
+
+`webhook_url` is set while a trigger is `WEBHOOK`, and stays the same across changes and pauses. It is sensitive, since anyone who has it can start a run: plans show `(sensitive value)`, an `output` of it needs `sensitive = true`, and `terraform output -raw <name>` prints it. It is still stored in state in plain text.
+
+### Step permissions
+
+- `TOOL` permissions use the tool names shown in the app, such as `web_search`. Tools the API grants automatically (`run_code`), tools that write records or send email (`update_records`, `update_accounts`, `send_emails` and similar) and tools that need an opt-in the workspace doesn't have are refused with 422. Older tool grants made in the app that have no public name aren't returned, so Terraform doesn't see them, and changing `steps` removes them.
+- `NETWORK` permissions for the same host must carry the same `headers` within one `CODE` step. For a secret in a header, reference a workspace secret, which Terraform needs written with a doubled `$`: `Authorization = "Bearer $${WORKSPACE.MY_TOKEN}"`. Header values are stored, returned and shown in plans exactly as written, so don't put the secret itself there. In a `CODE` step, a secret reference can't be used with a wildcard host.
+- The API refuses (422) values it would otherwise rewrite: an `MCP` `connector` must be lowercase, its `tools` unique, and a `NETWORK` `domain` a lowercase host with an optional path, without a scheme, query or fragment.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import an automation by its `aut_` ID. The [`lightfield_automation` list resource](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/list-resources/automation) finds existing automations with `terraform query` (Terraform 1.14 and later). It lists what the API's automation list returns, which leaves out automations never published from the app and personal assistant automations.
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}

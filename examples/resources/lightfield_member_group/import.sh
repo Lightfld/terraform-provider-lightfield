@@ -1,0 +1,3 @@
+# To adopt a group that already exists, import it by ID before the first apply.
+# The grp_ prefix is optional. Archived groups can't be imported.
+terraform import lightfield_member_group.sales grp_...

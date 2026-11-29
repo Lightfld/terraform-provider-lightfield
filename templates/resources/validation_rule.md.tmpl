@@ -1,0 +1,56 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires the validation rules entitlement and an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. The same applies to `required` on [`lightfield_attribute_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/attribute_definition), which makes a single field required.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_validation_rule/resource.tf" }}
+
+## Behavior
+
+### Formulas
+
+- `when` decides which records the rule applies to, and each of `require` must be true for them. `when` can't be `true`: to require a field on every record, set `required = true` on the field.
+- Reference fields as `{attr:${lightfield_attribute_definition.x.key}}` so Terraform creates them first.
+- The API re-renders formulas. State keeps them as written while the API's rendering (`when_rendered`, `require_rendered`) stays the same, so a plan shows only real changes.
+- The API refuses to archive a field while a rule uses it. To remove a field and the rule condition that uses it, change the rule and apply first, then remove the field and apply. See [formula fields](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/attribute_definition#formula-fields) for the same two-step edit with calculated fields.
+
+### Updates
+
+- A rule is sent whole on every change. Requirements keep their ID, which violation reports name them by: they are matched by formula first, and an edited one takes the ID of the one it replaces.
+- Changes to several rules can be impossible to apply one at a time ("No record can meet these requirements together"). Apply an intermediate configuration that relaxes one rule first.
+- `create_before_destroy` doesn't work on rules: the API refuses two rules with the same condition and requirements, and with `-replace` the new rule's key is still taken.
+
+### Destroying and entitlement
+
+- Destroying a rule deletes it.
+- If the workspace loses the validation rules entitlement, reading a rule fails instead of planning a create the API would refuse. Run `terraform state rm` on it to stop managing it.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import a rule as `<object_type>/<key>`. A rule made in the app with the same key as a configured one can't be created over; import it instead. The [`lightfield_validation_rule` list resource](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/list-resources/validation_rule) finds existing rules with `terraform query` (Terraform 1.14 and later).
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}

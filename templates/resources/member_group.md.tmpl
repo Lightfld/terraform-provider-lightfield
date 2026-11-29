@@ -1,0 +1,55 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires the RBAC entitlement, a workspace whose permission configuration can be edited, and an API key acting as a workspace owner or admin with `config:read`, `config:create`, `config:update` and `config:delete`. The [`lightfield_member_group` data source](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/data-sources/member_group) reads an existing active group by ID.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_member_group/resource.tf" }}
+
+## Behavior
+
+### Membership
+
+- `member_ids` must be `mem_` IDs, such as `data.lightfield_member.<name>.id`. Members added or removed outside Terraform are reverted on the next apply; an empty set removes every member.
+- An update sends only the attributes the plan changes, and `member_ids` is replaced whole when it is one of them. To manage membership in the app, add `lifecycle { ignore_changes = [member_ids] }`.
+
+### Names
+
+- `name` can be renamed in place. It can't be blank or start or end with whitespace, since the API would trim it. Removing `description` clears it.
+- Names are unique among active and archived groups, and Terraform doesn't order a change that frees a name before one that claims it. The provider waits a few seconds for the name, which covers a destroy or rename in the same apply. Two cases never work in one apply: swapping two groups' names (rename one to a temporary name first) and `create_before_destroy`.
+- Renaming a group to a name an archived group holds is refused, and the archived group can't be read or imported. Restore it with a resource of that name, rename it, then reuse the name.
+
+### Archiving and restoring
+
+- Destroying archives the group: its grants are suspended, its membership and permission rules are kept. Creating the same name again restores the group with its original ID and the configured members, and its retained grants apply again.
+- Changing a resource's label or `for_each` key archives the group and restores it under the new address. A `moved` block avoids that. Prefer `for_each` to `count`, so removing one group doesn't shift the others' addresses.
+- A group archived outside Terraform is recreated (restored) on the next apply.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import a group by ID, with or without the `grp_` prefix. Archived groups can't be imported. The [`lightfield_member_group` list resource](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/list-resources/member_group) finds the active groups with `terraform query` (Terraform 1.14 and later).
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}

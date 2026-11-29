@@ -1,0 +1,46 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_relationship_definition/resource.tf" }}
+
+## Behavior
+
+- Built-in object types are written with their `$`. Without it, `object_type = "account"` means a custom object whose slug is `account`; the plan warns, since that is usually a missing `$`. `related_object_type` refuses the bare form instead, because there the API reads it as the built-in.
+- For a custom object, set `object_type` and `related_object_type` from the object resource (`lightfield_object_definition.<name>.slug`) rather than repeating the slug, so Terraform creates the type first. With a repeated string the provider waits up to 15 seconds for the type to exist before giving up.
+- A key is also taken on the related object type, built-in types such as `$member` and `$contact` included. Once a key is used towards a type, no other object type can use it towards that type, even after the relationship is archived.
+- A one-to-many relationship between two records of the same type is declared from the "many" side: `cardinality = "HAS_MANY"` and `inverse_cardinality = "HAS_ONE"`. The plan refuses the mirrored form.
+- Nothing can be created or changed on an archived custom object type; restore the type first.
+- The API refuses to archive a relationship while an active formula uses it. See [formula fields](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/attribute_definition#formula-fields) for how to order those changes.
+- Destroying a [relationship group](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/relationship_group) archives every relationship in it, including ones declared in this configuration.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import a relationship as `<object_type>/<key>`, using the object type it is declared from. An archived relationship can't be imported; a resource with its key restores it on apply instead. The [`lightfield_relationship_definition` list resource](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/list-resources/relationship_definition) finds existing relationships with `terraform query` (Terraform 1.14 and later).
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}
