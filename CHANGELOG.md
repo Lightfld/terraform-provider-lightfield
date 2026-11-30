@@ -1,4 +1,4 @@
-## 0.1.1 (Unreleased)
+## 0.2.1 (November 29, 2026)
 
 FEATURES:
 
@@ -12,6 +12,10 @@ DOCUMENTATION:
 
 * resource/lightfield_automation: the example defines the field its trigger watches.
 * resource/lightfield_pipeline, resource/lightfield_object_definition: say to clear a pipeline's records before removing the pipeline or the custom object it is on.
+
+## 0.2.0 (November 29, 2026)
+
+Tagged from the same commit as 0.1.0 by mistake. It has no changes; use 0.2.1.
 
 ## 0.1.0 (November 29, 2026)
 
