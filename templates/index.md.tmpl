@@ -106,6 +106,6 @@ terraform query                                     # lists them
 terraform query -generate-config-out=generated.tf   # writes their resource and import blocks
 ```
 
-`terraform plan` should then report only imports, and `terraform apply` adopts them. Every resource except `lightfield_object_permissions` has a list resource.
+`terraform plan` should then report only imports, and `terraform apply` adopts them. Every resource has a list resource.
 
 {{ .SchemaMarkdown | trimspace }}

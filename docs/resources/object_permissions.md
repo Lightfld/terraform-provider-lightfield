@@ -70,7 +70,7 @@ resource "lightfield_object_permissions" "partner" {
 ### Ownership of the whole configuration
 
 - The resource owns the type's whole configuration. Every apply sends the complete set, so rules added in the app are removed. The first apply also enforces writes on the type for good, so members no rule names can only do what `workspace` allows. Declare at most one resource per type.
-- Creating the resource replaces the type's existing rules. To adopt them instead, import the type (see [Import](#import)). A type nobody has configured imports with its default workspace level (`EDIT_OWNER_DELETE` on accounts and opportunities, `EDIT` otherwise) and no other rules, and applying that unchanged writes nothing.
+- Creating the resource replaces the type's existing rules. The plan warns when the type has rules that aren't the default, and lists them. To adopt them instead, import the type (see [Import](#import)); [`terraform query`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/list-resources/object_permissions) finds every type's rules and writes the `import` blocks. A type nobody has configured imports with its default workspace level (`EDIT_OWNER_DELETE` on accounts and opportunities, `EDIT` otherwise) and no other rules, and applying that unchanged writes nothing.
 
 ### Destroying
 

@@ -23,6 +23,7 @@ Requires the custom objects entitlement and an API key with `config:read`, `conf
 - Destroying archives the type and its active lists and keeps its records. Archiving fails with 409 while something still uses the type; resolve that in the Lightfield app and apply again.
 - Creating an archived slug again restores the type and its records, but not its lists. The apply output says when a create was a restore.
 - Archiving a type does not archive its fields, relationships and groups. They are out of reach while it is archived and active again when it is restored. Destroying them still works while the type is archived, so a `terraform destroy` of everything archives them all, in any order. The plan warns about the ones a destroy of the type would leave behind.
+- A type that has a [`lightfield_pipeline`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/pipeline) can't be destroyed while records are in that pipeline's stages: the pipeline's delete is refused, so the type stays. Clear the pipeline before removing the type.
 - Nothing can be created, changed or restored on an archived type; restore the type first.
 
 ### Referring to the type

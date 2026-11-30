@@ -175,6 +175,7 @@ func (p *lightfieldProvider) ListResources(_ context.Context) []func() list.List
 		newAutomationListResource,
 		newPipelineListResource,
 		newValidationRuleListResource,
+		newObjectPermissionsListResource,
 	}
 }
 

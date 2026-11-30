@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/querycheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
@@ -281,6 +282,17 @@ func (f *fakePermissionAPI) handle(w http.ResponseWriter, r *http.Request) {
 			"id": "objdef_" + slug, "slug": slug, "labelSingular": slug, "labelPlural": slug + "s",
 			"archived": archived, "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
 		})
+		return
+	}
+
+	if r.URL.Path == "/v1/objects" && r.Method == http.MethodGet {
+		active := []any{}
+		for _, slug := range slices.Sorted(maps.Keys(f.customObjects)) {
+			if !f.customObjects[slug] {
+				active = append(active, map[string]any{"objectType": slug})
+			}
+		}
+		fakeJSON(w, 200, map[string]any{"object": "list", "data": active, "totalCount": len(active)})
 		return
 	}
 
@@ -942,4 +954,112 @@ func TestObjectPermissionsMissingSettingsRouteIsNotProofOfArchival(t *testing.T)
 	if objectTypeGone(t.Context(), client, "partner") {
 		t.Fatal("an ambiguous settings 404 must not remove permissions from state")
 	}
+}
+
+func TestRulesCreateReplaces(t *testing.T) {
+	rules := func(pairs ...string) objectPermissionRules {
+		var out objectPermissionRules
+		for i := 0; i < len(pairs); i += 2 {
+			out.Rules = append(out.Rules, permissionRule{Grantee: pairs[i], Level: pairs[i+1]})
+		}
+		return out
+	}
+	set := rules("workspace", "CREATE", "mem_alice", "FULL")
+	same := rules("mem_alice", "FULL", "workspace", "CREATE")
+	other := rules("workspace", "VIEW")
+	for name, c := range map[string]struct {
+		objectType string
+		current    objectPermissionRules
+		planned    *objectPermissionRules
+		replaces   bool
+	}{
+		"nobody has set rules on accounts":   {"$account", rules("workspace", "EDIT_OWNER_DELETE"), &other, false},
+		"nobody has set rules on a custom":   {"partner", rules("workspace", "EDIT"), &other, false},
+		"accounts lowered to plain EDIT":     {"$account", rules("workspace", "EDIT"), &other, true},
+		"rules set in the app":               {"partner", set, &other, true},
+		"the plan is what the type has":      {"partner", set, &same, false},
+		"the plan isn't known yet":           {"partner", set, nil, true},
+		"defaults while the plan is unknown": {"partner", rules("workspace", "EDIT"), nil, false},
+	} {
+		replaced, any := rulesCreateReplaces(c.objectType, c.current, c.planned)
+		if any != c.replaces || (any && replaced.describe() != c.current.describe()) {
+			t.Errorf("%s: got %v (%q), want %v", name, any, replaced.describe(), c.replaces)
+		}
+	}
+}
+
+// creating over rules set elsewhere still replaces them; the plan warns, which a test step can't see
+func TestObjectPermissionsCreateOverExistingRules(t *testing.T) {
+	f := newFakePermissionAPI(t)
+	f.edit(func() {
+		p := f.typePermissions("partner")
+		level := "CREATE"
+		p.configured, p.workspace, p.members = true, &level, map[string]string{"alice": "FULL"}
+	})
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: permissionsConfig(f, "partner", rulesConfig("EDIT", "", `"grp_sales" = "FULL"`)),
+				Check: func(*terraform.State) error {
+					return expectStored(f, "partner", true, "EDIT", map[string]string{}, map[string]string{"sales": "FULL"})
+				},
+			},
+			forgetPermissions(f, permissionsAddress),
+		},
+	})
+}
+
+func TestObjectPermissionsQuery(t *testing.T) {
+	f := newFakePermissionAPI(t)
+	f.edit(func() {
+		p := f.typePermissions("partner")
+		level := "CREATE"
+		p.configured, p.workspace, p.groups = true, &level, map[string]string{"sales": "FULL"}
+		f.customObjects["retired"] = true
+	})
+	identity := func(objectType string) map[string]knownvalue.Check {
+		return map[string]knownvalue.Check{"object_type": knownvalue.StringExact(objectType)}
+	}
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   queryNeedsTerraform,
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: f.providerConfig()},
+			{
+				Query: true,
+				Config: `
+list "lightfield_object_permissions" "all" {
+  provider = lightfield
+}
+
+list "lightfield_object_permissions" "partner" {
+  provider = lightfield
+
+  config {
+    object_type = "partner"
+  }
+}
+`,
+				QueryResultChecks: []querycheck.QueryResultCheck{
+					// the three built-in types and the two active custom objects, not the archived one
+					querycheck.ExpectLength("lightfield_object_permissions.all", 5),
+					querycheck.ExpectLength("lightfield_object_permissions.partner", 1),
+					querycheck.ExpectIdentity("lightfield_object_permissions.all", identity("$account")),
+					querycheck.ExpectIdentity("lightfield_object_permissions.all", identity("vendor")),
+					querycheck.ExpectIdentity("lightfield_object_permissions.partner", identity("partner")),
+				},
+			},
+			{
+				// what the query finds is importable as found
+				Config:       permissionsConfig(f, "partner", rulesConfig("CREATE", "", `"grp_sales" = "FULL"`)),
+				ResourceName: permissionsAddress, ImportState: true, ImportStateId: "partner", ImportStatePersist: true,
+			},
+			{
+				Config:           permissionsConfig(f, "partner", rulesConfig("CREATE", "", `"grp_sales" = "FULL"`)),
+				ConfigPlanChecks: emptyPlan(),
+			},
+			forgetPermissions(f, permissionsAddress),
+		},
+	})
 }

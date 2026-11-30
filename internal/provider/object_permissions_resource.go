@@ -209,6 +209,40 @@ func defaultWorkspaceLevel(objectType string) string {
 	return "EDIT"
 }
 
+func (r objectPermissionRules) describe() string {
+	parts := make([]string, len(r.Rules))
+	for i, rule := range r.Rules {
+		parts[i] = rule.Grantee + " " + rule.Level
+	}
+	return strings.Join(parts, ", ")
+}
+
+// The rules a create would silently replace: the type's current ones, unless nobody has set
+// any or they are already what's planned. planned is nil while it isn't fully known.
+func rulesCreateReplaces(objectType string, current objectPermissionRules, planned *objectPermissionRules) (objectPermissionRules, bool) {
+	level := func(rule permissionRule) string { return rule.Grantee + "\x00" + rule.Level }
+	have := slices.Sorted(func(yield func(string) bool) {
+		for _, rule := range current.Rules {
+			if !yield(level(rule)) {
+				return
+			}
+		}
+	})
+	same := func(rules []permissionRule) bool {
+		want := make([]string, len(rules))
+		for i, rule := range rules {
+			want[i] = level(rule)
+		}
+		slices.Sort(want)
+		return slices.Equal(have, want)
+	}
+	untouched := []permissionRule{{Grantee: workspaceGrantee, Level: defaultWorkspaceLevel(objectType)}}
+	if same(untouched) || (planned != nil && same(planned.Rules)) {
+		return objectPermissionRules{}, false
+	}
+	return current, true
+}
+
 func (r *objectPermissionsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Every rule on an object type: the workspace level and every member and group rule. Requires an owner or admin API key and the RBAC entitlement. " +
@@ -279,6 +313,26 @@ func (r *objectPermissionsResource) ModifyPlan(ctx context.Context, req resource
 		resp.Diagnostics.AddWarning(fmt.Sprintf("Permissions on %s will be reset to the default", objectType),
 			fmt.Sprintf("Every member and group rule on %s is removed and its workspace level set to %s. ", objectType, defaultWorkspaceLevel(objectType))+
 				"To stop managing the permissions and keep them as they are, use a `removed` block with `destroy = false` instead, or `terraform state rm`.")
+	}
+	// A create is a replacement of whatever the type has, and the plan shows only what is added.
+	if r.client != nil && !destroying && !plannedType.IsUnknown() && (creating || !plannedType.Equal(priorType)) {
+		objectType := plannedType.ValueString()
+		var planned *objectPermissionRules
+		var model objectPermissionsResourceModel
+		// fails while members or groups aren't known yet
+		if !req.Plan.Get(ctx, &model).HasError() && !model.Workspace.IsUnknown() {
+			rules := model.rules()
+			planned = &rules
+		}
+		// a custom object this run creates has nothing to replace, and answers 404
+		if current, err := getObjectPermissions(ctx, r.client, objectType); err == nil {
+			if replaced, any := rulesCreateReplaces(objectType, current, planned); any {
+				resp.Diagnostics.AddWarning(fmt.Sprintf("%s already has permission rules, which this replaces", objectType),
+					fmt.Sprintf("Creating this resource replaces every rule on %s. It has now: %s.\n\n", objectType, replaced.describe())+
+						fmt.Sprintf("To adopt those rules instead, import the type before applying, with `terraform import <address> '%s'` or an `import` block; ", objectType)+
+						"`terraform query` lists every type's rules.")
+			}
+		}
 	}
 	// visibility can't be switched off again, and nothing in the plan shows it being switched on
 	if destroying || priorWorkspace.ValueString() == "NONE" {

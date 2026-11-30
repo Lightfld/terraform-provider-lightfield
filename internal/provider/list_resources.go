@@ -259,3 +259,78 @@ func (l *pipelineListResource) List(ctx context.Context, req list.ListRequest, s
 		}
 	}
 }
+
+// Backs `terraform query` for object permissions. Every object type has a set of rules, the
+// default one when nobody has changed them, so every type is listed.
+type objectPermissionsListResource struct {
+	client *apiClient
+}
+
+var _ list.ListResourceWithConfigure = (*objectPermissionsListResource)(nil)
+
+func newObjectPermissionsListResource() list.ListResource {
+	return &objectPermissionsListResource{}
+}
+
+func (l *objectPermissionsListResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_object_permissions"
+}
+
+func (l *objectPermissionsListResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	l.client = clientFromProviderData(req.ProviderData, &resp.Diagnostics)
+}
+
+func (l *objectPermissionsListResource) ListResourceConfigSchema(_ context.Context, _ list.ListResourceSchemaRequest, resp *list.ListResourceSchemaResponse) {
+	resp.Schema = listschema.Schema{
+		Description: "Lists the permissions of every object type, including types whose rules nobody has changed: those import with their default workspace level and no other rules.",
+		Attributes: map[string]listschema.Attribute{
+			"object_type": listschema.StringAttribute{
+				Optional:    true,
+				Description: "`$account`, `$contact`, `$opportunity`, or the slug of a custom object. Every one of them when left out.",
+			},
+		},
+	}
+}
+
+func (l *objectPermissionsListResource) List(ctx context.Context, req list.ListRequest, stream *list.ListResultsStream) {
+	var config struct {
+		ObjectType types.String `tfsdk:"object_type"`
+	}
+	if diags := req.Config.Get(ctx, &config); diags.HasError() {
+		stream.Results = list.ListResultsStreamDiagnostics(diags)
+		return
+	}
+	objectTypes := []string{config.ObjectType.ValueString()}
+	if config.ObjectType.IsNull() {
+		var err error
+		if objectTypes, err = definitionObjectTypes(ctx, l.client); err != nil {
+			stream.Results = func(push func(list.ListResult) bool) { push(listFailure("Unable to list object types", err)) }
+			return
+		}
+	}
+	stream.Results = func(push func(list.ListResult) bool) {
+		for listed, objectType := range objectTypes {
+			if req.Limit > 0 && int64(listed) >= req.Limit {
+				return
+			}
+			rules, err := getObjectPermissions(ctx, l.client, objectType)
+			if err != nil {
+				push(listFailure("Unable to read permissions of "+objectType, describeAPIError(err)))
+				return
+			}
+			result := req.NewListResult(ctx)
+			result.DisplayName = objectType + " (" + rules.describe() + ")"
+			result.Diagnostics.Append(result.Identity.Set(ctx, objectPermissionsIdentity{ObjectType: types.StringValue(objectType)})...)
+			if req.IncludeResource {
+				model, err := rules.model(types.StringValue(objectType))
+				if err != nil {
+					result.Diagnostics.AddError("Unexpected object permissions response", err.Error())
+				}
+				result.Diagnostics.Append(result.Resource.Set(ctx, model)...)
+			}
+			if !push(result) {
+				return
+			}
+		}
+	}
+}
