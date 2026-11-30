@@ -1,3 +1,18 @@
+## 0.1.1 (Unreleased)
+
+FEATURES:
+
+* **New List Resource:** `lightfield_object_permissions`, so `terraform query` finds every object type's permission rules and can write their `import` blocks.
+
+ENHANCEMENTS:
+
+* resource/lightfield_object_permissions: the plan warns, and lists the rules, when creating the resource would replace rules the object type already has.
+
+DOCUMENTATION:
+
+* resource/lightfield_automation: the example defines the field its trigger watches.
+* resource/lightfield_pipeline, resource/lightfield_object_definition: say to clear a pipeline's records before removing the pipeline or the custom object it is on.
+
 ## 0.1.0 (November 29, 2026)
 
 Initial release.

@@ -62,6 +62,7 @@ resource "lightfield_pipeline" "renewals" {
 ### Deleting
 
 - **Deleting is permanent.** Destroying or replacing a pipeline deletes it and clears its stages from every record holding one. The provider refuses to do that while any record does, unless `force_destroy = true` was applied first. That covers `terraform destroy`, a changed `slug` or `object_type`, `-replace` and a tainted resource; the last two never show a warning in the plan, because Terraform decides on them without asking the provider. Use a `moved` block when you rename a resource or change a `for_each` key.
+- **Clear a pipeline before removing it.** Move its records to another pipeline, or clear their stage, before you destroy the pipeline or the custom object it is on. Otherwise the apply stops at the pipeline after the fields, relationships and rules around it are already gone, and `force_destroy` can only be set while the pipeline's block is still in the configuration.
 - **Removing a stage is permanent too**, and `force_destroy` doesn't guard it. The plan warns with the number of records that would lose their stage, when there are any. `lifecycle { prevent_destroy = true }` stops a destroy or replacement from being planned, but not a stage removal.
 
 ### Stages
