@@ -1,3 +1,9 @@
+## (Unreleased)
+
+ENHANCEMENTS:
+
+* resource/lightfield_relationship_definition: set `forward_synced_activity` to control whether synced emails and meetings appear on related custom records. Omit it to preserve the existing setting.
+
 ## 0.2.1 (November 29, 2026)
 
 FEATURES:

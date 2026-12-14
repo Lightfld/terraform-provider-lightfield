@@ -31,16 +31,17 @@ type relationshipDefinitionResource struct {
 }
 
 type relationshipDefinitionModel struct {
-	ID                 types.String `tfsdk:"id"`
-	ObjectType         types.String `tfsdk:"object_type"`
-	Key                types.String `tfsdk:"key"`
-	Label              types.String `tfsdk:"label"`
-	Description        types.String `tfsdk:"description"`
-	Cardinality        types.String `tfsdk:"cardinality"`
-	RelatedObjectType  types.String `tfsdk:"related_object_type"`
-	InverseLabel       types.String `tfsdk:"inverse_label"`
-	InverseCardinality types.String `tfsdk:"inverse_cardinality"`
-	GroupKey           types.String `tfsdk:"group_key"`
+	ID                    types.String `tfsdk:"id"`
+	ObjectType            types.String `tfsdk:"object_type"`
+	Key                   types.String `tfsdk:"key"`
+	Label                 types.String `tfsdk:"label"`
+	Description           types.String `tfsdk:"description"`
+	Cardinality           types.String `tfsdk:"cardinality"`
+	RelatedObjectType     types.String `tfsdk:"related_object_type"`
+	InverseLabel          types.String `tfsdk:"inverse_label"`
+	InverseCardinality    types.String `tfsdk:"inverse_cardinality"`
+	ForwardSyncedActivity types.Bool   `tfsdk:"forward_synced_activity"`
+	GroupKey              types.String `tfsdk:"group_key"`
 }
 
 func newRelationshipDefinitionResource() resource.Resource {
@@ -111,6 +112,12 @@ func (r *relationshipDefinitionResource) Schema(_ context.Context, _ resource.Sc
 				Required:    true,
 				Description: "Whether a record of `related_object_type` has one or many records of `object_type`. Can't be changed once the relationship exists.",
 				Validators:  cardinality,
+			},
+			"forward_synced_activity": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "Show synced emails and meetings on related custom records. Only available between a custom object and `$contact` or `$account`. " +
+					"Leave unset to keep the current setting, or set false to turn forwarding off.",
 			},
 			"group_key": schema.StringAttribute{
 				Optional: true,
@@ -199,7 +206,7 @@ func (r *relationshipDefinitionResource) Create(ctx context.Context, req resourc
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// everything is sent, even when unset: a create may restore an archived relationship, which keeps what isn't
+	// A create may restore an archived relationship. Omitted forwarding settings survive the restore.
 	inverse := map[string]any{"cardinality": plan.InverseCardinality.ValueString(), "label": plan.Label.ValueString()}
 	if label := stringOrNil(plan.InverseLabel); label != nil {
 		inverse["label"] = label
@@ -210,6 +217,9 @@ func (r *relationshipDefinitionResource) Create(ctx context.Context, req resourc
 		"cardinality": plan.Cardinality.ValueString(),
 		"objectType":  plan.RelatedObjectType.ValueString(),
 		"inverse":     inverse,
+	}
+	if !plan.ForwardSyncedActivity.IsNull() && !plan.ForwardSyncedActivity.IsUnknown() {
+		definition["forwardSyncedActivity"] = plan.ForwardSyncedActivity.ValueBool()
 	}
 	if groupKey := stringOrNil(plan.GroupKey); groupKey != nil {
 		definition["groupKey"] = groupKey
@@ -252,13 +262,19 @@ func (r *relationshipDefinitionResource) Read(ctx context.Context, req resource.
 
 func (r *relationshipDefinitionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan relationshipDefinitionModel
+	var forwarding types.Bool
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("forward_synced_activity"), &forwarding)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	changes := map[string]any{
 		"label":       plan.Label.ValueString(),
 		"description": stringOrNil(plan.Description),
+	}
+	// The plan can carry the previous value even when the configuration omits it.
+	if !forwarding.IsNull() && !forwarding.IsUnknown() {
+		changes["forwardSyncedActivity"] = forwarding.ValueBool()
 	}
 	if label := stringOrNil(plan.InverseLabel); label != nil {
 		changes["inverse"] = map[string]any{"label": label}

@@ -78,6 +78,7 @@ resource "lightfield_relationship_definition" "csm" {
 ### Optional
 
 - `description` (String) Description of the relationship. Leave out for none; an empty string isn't accepted.
+- `forward_synced_activity` (Boolean) Show synced emails and meetings on related custom records. Only available between a custom object and `$contact` or `$account`. Leave unset to keep the current setting, or set false to turn forwarding off.
 - `group_key` (String) Key of the relationship group this relationship belongs to. Write it as a reference, `lightfield_relationship_group.x.key`, so the group is created first. Set only when the relationship is created: it can never be moved into, out of, or between groups. A one-to-many relationship fits a group only when the group's own `object_type` is the side with many: use a group declared from the other object type for the opposite.
 - `inverse_label` (String) Name of the relationship as it reads from `related_object_type`, 1 to 255 characters, where a character outside the Basic Multilingual Plane, such as an emoji, counts as two. Starts as `label` when left out, and doesn't follow later changes to it.
 
