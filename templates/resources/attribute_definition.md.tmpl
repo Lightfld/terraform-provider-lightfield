@@ -38,6 +38,20 @@ The API refuses to archive a field or relationship while an active formula or va
 - To remove a source field and change the formula that uses it, make two edits: change the formula and apply, then remove the source field and apply. In one edit Terraform archives the source first, the API refuses, and the formula change never runs.
 - If a destroy stops with `This field is used in formulas for ...`, run it again: the formula field was archived in the first run.
 
+### Built-in summary fields
+
+Custom objects have three read-only fields for activity summaries. Lightfield calculates `$interactionCount` (`NUMBER`), `$lastInteractionAt` (`DATETIME`) and `$nextInteractionAt` (`DATETIME`). The fields start archived. Declare each field you want to restore. Destroying the resource archives that field again and leaves forwarding unchanged.
+
+Set `forward_synced_activity = true` on a relationship with `$contact`. The summary uses linked emails, meetings and eligible LinkedIn and WhatsApp conversations. Activity shown only through a relationship with `$account` does not count. A summary can include activity that some people viewing the record cannot open.
+
+{{ tffile "examples/resources/lightfield_attribute_definition/summary-fields.tf" }}
+
+- Set `label`, `description` and `value_type` to match the existing field. If they differ, the provider reports the stored values before restoring the field.
+- Omit `formula`. You can omit `ai_fillable`, `ai_fillable_prompt`, `required` and `type_configuration` or use the stored values that Terraform generates during import. The provider checks these settings before restoring the field.
+- A new resource can turn on a field in the same apply that creates its object type. Replacing an existing resource with a summary field requires the destination type to exist and the settings to be known at plan time. Otherwise, add the new field in a separate resource and apply before removing the original.
+- These three keys work on custom objects only. Other keys starting with `$` still cannot be created.
+- Import a field that is already on using `<object_type>/<key>`, for example `project/$lastInteractionAt`.
+
 {{ .SchemaMarkdown | trimspace }}
 
 ## Import

@@ -110,6 +110,9 @@ func (k definitionKind) createOnce(ctx context.Context, client *apiClient, objec
 				return nil, err
 			}
 		}
+	} else if strings.HasPrefix(key, "$") && !k.idless {
+		// a built-in is only ever restored; the API would refuse the write anyway (a rule's $ is just a character)
+		return nil, fmt.Errorf("%s has no built-in %s %q to turn on", objectType, k.noun, key)
 	}
 	return k.write(ctx, client, objectType, key, definition)
 }
