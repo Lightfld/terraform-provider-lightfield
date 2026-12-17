@@ -827,6 +827,29 @@ func TestSummaryFieldReplacementRequiresKnownDestination(t *testing.T) {
 	})
 }
 
+func TestOrdinaryFieldReplacementWithUnknownSummaryKey(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	asProjects(t, f)
+	seedSummaryFields(f)
+	const field = `resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = "visit"
+  label       = "Visit"
+  value_type  = "DATETIME"
+}
+`
+	late := `resource "terraform_data" "late" { input = "$lastInteractionAt" }
+` + strings.Replace(field, `"visit"`, "terraform_data.late.output", 1)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: f.config(field)},
+			{Config: f.config(late), PlanOnly: true, ExpectError: regexp.MustCompile("Cannot verify the replacement field")},
+			{Config: f.config(field), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}, Check: expectArchived(f.fields, "visit", false)},
+		},
+	})
+}
+
 // a destination that matches is turned on once the old field is archived
 func TestSummaryFieldKeyChange(t *testing.T) {
 	f := newFakeRulesAPI(t)

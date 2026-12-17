@@ -338,8 +338,7 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	// A new resource can defer validation until its object exists. A replacement
 	// cannot: Terraform may archive the original before resolving the new inputs.
 	replacing := creating && !req.State.Raw.IsNull()
-	if replacing && (summary || (plan.Key.IsUnknown() && isSummaryField(state.ObjectType, state.Key))) &&
-		(r.client == nil || !req.Config.Raw.IsFullyKnown()) {
+	if replacing && (plan.Key.IsUnknown() || (summary && (r.client == nil || !req.Config.Raw.IsFullyKnown()))) {
 		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
 		return
 	}
