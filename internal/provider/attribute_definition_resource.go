@@ -337,8 +337,11 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	summary := isSummaryField(plan.ObjectType, plan.Key)
 	// A new resource can defer validation until its object exists. A replacement
 	// cannot: Terraform may archive the original before resolving the new inputs.
-	replacing := creating && !req.State.Raw.IsNull()
-	if replacing && (plan.Key.IsUnknown() || (summary && (r.client == nil || !req.Config.Raw.IsFullyKnown()))) {
+	// Terraform also replaces a field whose key and object type are unchanged (`-replace`,
+	// `replace_triggered_by`) without telling the provider, so every plan of an existing summary
+	// field is checked as one.
+	existing := !req.State.Raw.IsNull()
+	if (creating && existing && plan.Key.IsUnknown()) || (summary && existing && (r.client == nil || !req.Config.Raw.IsFullyKnown())) {
 		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
 		return
 	}
@@ -432,6 +435,9 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 			return
 		}
 	}
+	if !req.State.Raw.IsNull() {
+		checkReplacementObjectType(ctx, r.client, config.ObjectType.ValueString(), &resp.Diagnostics)
+	}
 	for _, mismatch := range summaryFieldMismatches(config, stored) {
 		advice := "Set it to match."
 		if mismatch.unsetKeepsStored {
@@ -440,6 +446,30 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		resp.Diagnostics.AddAttributeError(mismatch.at, "Doesn't match the built-in field", fmt.Sprintf(
 			"Lightfield keeps what it stores for %q: %s. %s", config.Key.ValueString(), mismatch, advice))
 	}
+}
+
+// Turning a field on again waits for its custom object type to be active, reading the type's
+// settings (see waitForObjectTypes). Terraform archives the existing field first, so what that
+// wait would refuse is refused here.
+func checkReplacementObjectType(ctx context.Context, client *apiClient, objectType string, diags *diag.Diagnostics) {
+	if !customObjectSlug.MatchString(objectType) {
+		return
+	}
+	definition, err := getObjectDefinition(ctx, client, objectType)
+	var problem string
+	switch {
+	case isNotFound(err):
+		problem = fmt.Sprintf("There is no custom object type %q.", objectType)
+	case err != nil:
+		problem = fmt.Sprintf("Unable to read the custom object type %q, which needs `config:read`: %s.", objectType, describeAPIError(err))
+	case definition.Archived:
+		problem = fmt.Sprintf("The custom object type %q is archived.", objectType)
+	default:
+		return
+	}
+	diags.AddAttributeError(path.Root("object_type"), "Cannot verify the replacement field", problem+
+		" A replaced field is archived before it is turned on again, and turning it on needs the object type active and readable, so this would leave the field off. "+
+		"Restore the object type, or grant the API key `config:read`, before planning this field.")
 }
 
 // nil when the stored definition is a summary field that can be turned on

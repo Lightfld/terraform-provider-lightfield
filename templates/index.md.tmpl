@@ -37,8 +37,8 @@ What each resource needs from the API key. "Object read scope" means the read sc
 | Resource or data source | Scopes | Also requires |
 | --- | --- | --- |
 | `lightfield_object_definition` | `config:read`, `config:create`, `config:update`, `config:delete` | Custom objects entitlement |
-| `lightfield_attribute_definition` | Object read scope, `config:create`, `config:update`, `config:delete` | Validation rules entitlement to set `required` |
-| `lightfield_relationship_definition`, `lightfield_relationship_group` | Object read scope, `config:create`, `config:update`, `config:delete` | |
+| `lightfield_attribute_definition` | Object read scope, `config:create`, `config:update`, `config:delete`, plus `config:read` on a custom object | Validation rules entitlement to set `required` |
+| `lightfield_relationship_definition`, `lightfield_relationship_group` | Object read scope, `config:create`, `config:update`, `config:delete`, plus `config:read` on a custom object | |
 | `lightfield_validation_rule` | Object read scope, `config:create`, `config:update`, `config:delete` | Validation rules entitlement |
 | `lightfield_pipeline` | Object read scope, `config:create`, `config:update`, `config:delete` | Workspace owner or admin; multiple-pipelines entitlement to create or delete a pipeline |
 | `lightfield_member_group` | `config:read`, `config:create`, `config:update`, `config:delete` | Workspace owner or admin; RBAC entitlement; editable permission configuration |
