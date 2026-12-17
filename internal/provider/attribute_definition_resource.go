@@ -345,6 +345,12 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
 		return
 	}
+	// Archiving needs config:delete, but restoring the replacement needs config:update.
+	if summary && existing && len(r.client.scopes) > 0 && !slices.Contains(r.client.scopes, "config:update") {
+		resp.Diagnostics.AddError("Cannot verify the replacement field",
+			"The API key lacks config:update. Terraform could archive the current field and then fail to restore its replacement. Grant config:update before planning an existing summary field.")
+		return
+	}
 	if creating && !summary {
 		checkNewKey(&resp.Diagnostics, plan.Key, attributeDefinitionKind)
 	}

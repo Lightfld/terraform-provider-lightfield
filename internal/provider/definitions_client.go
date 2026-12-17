@@ -26,6 +26,7 @@ const maxWriteRetries = 6
 
 type apiClient struct {
 	*lightfield.Client
+	scopes []string // Auth.Validate returns no scopes for unrestricted keys.
 	// terraform applies up to 10 resources at once; formula writes share a per-org lock server-side
 	definitionsWriteLock  sync.Mutex
 	definitionsCreateLock sync.Mutex

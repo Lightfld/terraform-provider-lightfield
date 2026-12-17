@@ -124,7 +124,7 @@ func (p *lightfieldProvider) Configure(ctx context.Context, req provider.Configu
 		resp.Diagnostics.AddError("Unable to reach the Lightfield API", describeAPIError(err).Error())
 		return
 	}
-	// no scopes listed means the key has full access
+	client.scopes = key.Scopes
 	if len(key.Scopes) > 0 {
 		var missing []string
 		for _, scope := range []string{"config:read", "config:create", "config:update", "config:delete", "automations:read", "automations:create", "automations:update", "automations:delete"} {

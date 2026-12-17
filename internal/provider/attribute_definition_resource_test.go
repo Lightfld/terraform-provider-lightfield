@@ -884,10 +884,8 @@ resource "lightfield_attribute_definition" "interaction" {
 	})
 }
 
-// Turning a field on again waits for its object type to be active, which reads the type's
-// settings. Terraform archives the old field first, so a type that isn't active, or whose
-// settings the API key can't read, is refused at plan, for a changed key and for a replacement
-// Terraform forces without one.
+// Terraform can archive the source before it tries to restore the destination.
+// Verify both changed keys and forced replacements reject an unusable destination.
 func TestSummaryFieldReplacementChecksObjectTypeAtPlan(t *testing.T) {
 	const field = `resource "terraform_data" "trigger" { input = %q }
 
@@ -906,15 +904,22 @@ resource "lightfield_attribute_definition" "interaction" {
 	next := fmt.Sprintf(field, "a", "$nextInteractionAt", "Next interaction", `"Next scheduled meeting"`)
 	for _, c := range []struct {
 		name     string
-		settings func(w http.ResponseWriter)
+		endpoint string
+		respond  func(w http.ResponseWriter)
 		want     string
 	}{
-		{"archived", func(w http.ResponseWriter) {
+		{"archived", "/v1/objects/projects/settings", func(w http.ResponseWriter) {
 			fakeJSON(w, http.StatusOK, map[string]any{"id": "objdef_projects", "slug": "projects", "archived": true})
 		}, `custom\s+object\s+type\s+"projects"\s+is\s+archived`},
-		{"settings unreadable", func(w http.ResponseWriter) {
+		{"settings unreadable", "/v1/objects/projects/settings", func(w http.ResponseWriter) {
 			fakeError(w, http.StatusForbidden, "Missing scope config:read")
 		}, `Missing\s+scope\s+config:read`},
+		{"restore unauthorized", "/v1/auth/validate", func(w http.ResponseWriter) {
+			fakeJSON(w, http.StatusOK, map[string]any{
+				"active": true, "subjectType": "workspace", "tokenType": "api_key",
+				"scopes": []string{"config:read", "config:create", "config:delete", "custom_objects:read"},
+			})
+		}, `Cannot verify the replacement field(?s:.*)config:update`},
 	} {
 		for _, replacement := range []struct{ name, config string }{
 			{"changed key", next},
@@ -927,10 +932,10 @@ resource "lightfield_attribute_definition" "interaction" {
 				var broken bool
 				projects := f.server.Config.Handler
 				f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					var settings bool
-					f.locked(func() { settings = broken && r.URL.Path == "/v1/objects/projects/settings" })
-					if settings {
-						c.settings(w)
+					var intercept bool
+					f.locked(func() { intercept = broken && r.URL.Path == c.endpoint })
+					if intercept {
+						c.respond(w)
 						return
 					}
 					projects.ServeHTTP(w, r)
