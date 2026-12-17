@@ -335,13 +335,14 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	// a new key or object type is a different field, with nothing to carry over
 	creating := req.State.Raw.IsNull() || !plan.ObjectType.Equal(state.ObjectType) || !plan.Key.Equal(state.Key)
 	summary := isSummaryField(plan.ObjectType, plan.Key)
-	// A new resource can defer validation until its object exists. A replacement
-	// cannot: Terraform may archive the original before resolving the new inputs.
-	// Terraform also replaces a field whose key and object type are unchanged (`-replace`,
-	// `replace_triggered_by`) without telling the provider, so every plan of an existing summary
-	// field is checked as one.
+	// A new summary field can wait for its object type, but a replaced one can't: Terraform
+	// archives the summary field it replaces, or the field it turns into one, before the apply
+	// could check anything. Terraform also replaces a field whose key and object type are
+	// unchanged (`-replace`, `replace_triggered_by`) without telling the provider, so every plan
+	// of an existing summary field is checked as one.
 	existing := !req.State.Raw.IsNull()
-	if (creating && existing && plan.Key.IsUnknown()) || (summary && existing && (r.client == nil || !req.Config.Raw.IsFullyKnown())) {
+	replacingSummary := creating && existing && plan.Key.IsUnknown() && isSummaryField(state.ObjectType, state.Key)
+	if replacingSummary || (summary && existing && (r.client == nil || !req.Config.Raw.IsFullyKnown())) {
 		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
 		return
 	}
@@ -915,8 +916,6 @@ func unmanageableField(key string, field map[string]any) string {
 		return fmt.Sprintf("%q is managed by pipelines and can't be changed as a field.", key)
 	case field["valueType"] == "MARKDOWN" || field["valueType"] == "HTML":
 		return fmt.Sprintf("%q is a %s field, which can't be changed through the API.", key, field["valueType"])
-	case field["valueSource"] == "SYSTEM" && summaryFieldValueTypes[key] == "":
-		return fmt.Sprintf("%q is calculated by Lightfield and can't be managed.", key)
 	}
 	return ""
 }

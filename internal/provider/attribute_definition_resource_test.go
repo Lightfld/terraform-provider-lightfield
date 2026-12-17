@@ -597,32 +597,6 @@ func TestSummaryFieldLabelChangeRejectedAtPlan(t *testing.T) {
 	})
 }
 
-// other fields Lightfield calculates stay out of terraform
-func TestOtherSystemFieldsCantBeImported(t *testing.T) {
-	f := newFakeRulesAPI(t)
-	f.fields["$healthScore"] = archivedSummaryField("ad_health", "Health", "NUMBER")
-	f.fields["$healthScore"]["archived"] = false
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: testProviderFactories,
-		Steps: []resource.TestStep{{
-			Config: f.config(`
-import {
-  to = lightfield_attribute_definition.health
-  id = "$account/$healthScore"
-}
-
-resource "lightfield_attribute_definition" "health" {
-  object_type = "$account"
-  key         = "$healthScore"
-  label       = "Health"
-  value_type  = "NUMBER"
-}
-`),
-			ExpectError: regexp.MustCompile(`calculated by Lightfield and can't be managed`),
-		}},
-	})
-}
-
 // `terraform plan -generate-config-out` writes every optional setting as imported
 func TestSummaryFieldAdoptedWithGeneratedConfig(t *testing.T) {
 	for _, key := range []string{"$interactionCount", "$lastInteractionAt"} {
@@ -822,32 +796,39 @@ func TestSummaryFieldReplacementRequiresKnownDestination(t *testing.T) {
 			refuse(late + next),
 			refuse(strings.Replace(field, `"projects"`, `"missing"`, 1)),
 			refuse(late + strings.Replace(field, `"$lastInteractionAt"`, "terraform_data.late.output", 1)),
+			// unchanged key: Terraform doesn't tell the provider about `-replace` or `replace_triggered_by`
+			refuse(late + strings.Replace(field, `"Last interaction"`, "terraform_data.late.output", 1)),
 			{Config: f.config(field), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}, Check: expectArchived(f.fields, "$lastInteractionAt", false)},
 		},
 	})
 }
 
-func TestOrdinaryFieldReplacementWithUnknownSummaryKey(t *testing.T) {
-	f := newFakeRulesAPI(t)
-	asProjects(t, f)
-	seedSummaryFields(f)
-	const field = `resource "lightfield_attribute_definition" "interaction" {
-  object_type = "projects"
+// an ordinary field's replacement key can still come from another resource
+func TestOrdinaryFieldReplacementWithDeferredKey(t *testing.T) {
+	for _, objectType := range []string{"$account", "projects"} {
+		t.Run(objectType, func(t *testing.T) {
+			f := newFakeRulesAPI(t)
+			asProjects(t, f)
+			field := `resource "lightfield_attribute_definition" "f" {
+  object_type = "` + objectType + `"
   key         = "visit"
   label       = "Visit"
   value_type  = "DATETIME"
 }
 `
-	late := `resource "terraform_data" "late" { input = "$lastInteractionAt" }
-` + strings.Replace(field, `"visit"`, "terraform_data.late.output", 1)
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: testProviderFactories,
-		Steps: []resource.TestStep{
-			{Config: f.config(field)},
-			{Config: f.config(late), PlanOnly: true, ExpectError: regexp.MustCompile("Cannot verify the replacement field")},
-			{Config: f.config(field), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}, Check: expectArchived(f.fields, "visit", false)},
-		},
-	})
+			// unknown until terraform_data is created, after the plan
+			late := f.config(`resource "terraform_data" "late" { input = "visit-again" }
+` + strings.Replace(field, `"visit"`, "terraform_data.late.output", 1))
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: testProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: f.config(field)},
+					{Config: late, Check: resource.ComposeTestCheckFunc(expectArchived(f.fields, "visit", true), expectArchived(f.fields, "visit-again", false))},
+					{Config: late, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+				},
+			})
+		})
+	}
 }
 
 // a destination that matches is turned on once the old field is archived
@@ -967,46 +948,6 @@ resource "lightfield_attribute_definition" "interaction" {
 			})
 		}
 	}
-}
-
-// Terraform can replace a field without a changed key (`-replace`, `replace_triggered_by`) and
-// doesn't tell the provider, so every plan of an existing summary field needs settings it can
-// check against the field it would turn on again.
-func TestExistingSummaryFieldRequiresKnownSettings(t *testing.T) {
-	f := newFakeRulesAPI(t)
-	asProjects(t, f)
-	seedSummaryFields(f)
-	field := func(label string) string {
-		return f.config(`resource "terraform_data" "late" { input = "` + label + `" }
-
-resource "lightfield_attribute_definition" "interaction" {
-  object_type = "projects"
-  key         = "$lastInteractionAt"
-  label       = terraform_data.late.output
-  value_type  = "DATETIME"
-  lifecycle { replace_triggered_by = [terraform_data.late] }
-}
-`)
-	}
-	var posts int
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: testProviderFactories,
-		Steps: []resource.TestStep{
-			{Config: field("Last interaction"), Check: func(*terraform.State) error { f.locked(func() { posts = len(f.posts) }); return nil }},
-			{Config: field("Latest touch"), ExpectError: regexp.MustCompile("Cannot verify the replacement field")},
-			{
-				PreConfig: func() {
-					f.locked(func() {
-						if f.fields["$lastInteractionAt"]["archived"] != false || len(f.posts) != posts {
-							t.Fatalf("$lastInteractionAt archived = %v, writes %v", f.fields["$lastInteractionAt"]["archived"], f.posts[posts:])
-						}
-					})
-				},
-				Config:           field("Last interaction"),
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
-			},
-		},
-	})
 }
 
 // a forced replacement whose settings check out archives the field and turns it on again

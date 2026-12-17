@@ -125,6 +125,7 @@ func (p *lightfieldProvider) Configure(ctx context.Context, req provider.Configu
 		return
 	}
 	client.scopes = key.Scopes
+	// no scopes listed means the key has full access
 	if len(key.Scopes) > 0 {
 		var missing []string
 		for _, scope := range []string{"config:read", "config:create", "config:update", "config:delete", "automations:read", "automations:create", "automations:update", "automations:delete"} {

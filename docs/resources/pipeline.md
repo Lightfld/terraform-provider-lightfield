@@ -9,7 +9,7 @@ description: |-
 
 A pipeline on an object type, with its stages. Destroying it deletes the pipeline for good and clears the stage of every record in it; so does removing a stage.
 
-Manages a pipeline on `$account`, `$contact`, `$opportunity` or a custom object. Creating or deleting one needs the multiple-pipelines entitlement; the built-in opportunity pipeline can be edited without it. Pipeline writes and their dry runs require a workspace owner or admin. The API key needs the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. Creating this resource on a custom object also requires `config:read` to verify that the type is active.
+Manages a pipeline on `$account`, `$contact`, `$opportunity` or a custom object. Creating or deleting one needs the multiple-pipelines entitlement; the built-in opportunity pipeline can be edited without it. Pipeline writes and their dry runs require a workspace owner or admin. The API key needs the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`.
 
 ## Example Usage
 
