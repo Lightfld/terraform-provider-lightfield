@@ -9,7 +9,7 @@ description: |-
 
 A group of relationships between the same two object types, declared from one of them. Destroying it archives the group and every relationship in it; its key stays taken across the workspace.
 
-Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`.
+Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. If either endpoint is a custom object, also grant `config:read` so the provider can verify that the type is active.
 
 ## Example Usage
 

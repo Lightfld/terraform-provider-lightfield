@@ -9,7 +9,7 @@ description: |-
 
 A relationship between two object types, declared from one of them. It is listed on both, so declare it once. Destroying it archives the relationship; its key stays taken.
 
-Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. For custom objects, also grant `config:read` so the provider can check that the object type exists and is active.
+Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. If either endpoint is a custom object, also grant `config:read` so the provider can verify that the type is active.
 
 ## Example Usage
 

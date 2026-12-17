@@ -9,7 +9,7 @@ description: |-
 
 {{ .Description | trimspace }}
 
-Manages a pipeline on `$account`, `$contact`, `$opportunity` or a custom object. Creating or deleting one needs the multiple-pipelines entitlement; the built-in opportunity pipeline can be edited without it. Pipeline writes and their dry runs require a workspace owner or admin. The API key needs the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`.
+Manages a pipeline on `$account`, `$contact`, `$opportunity` or a custom object. Creating or deleting one needs the multiple-pipelines entitlement; the built-in opportunity pipeline can be edited without it. Pipeline writes and their dry runs require a workspace owner or admin. The API key needs the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. Creating this resource on a custom object also requires `config:read` to verify that the type is active.
 
 ## Example Usage
 

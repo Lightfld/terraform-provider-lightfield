@@ -9,7 +9,7 @@ description: |-
 
 {{ .Description | trimspace }}
 
-Requires the validation rules entitlement and an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. The same applies to `required` on [`lightfield_attribute_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/attribute_definition), which makes a single field required.
+Requires the validation rules entitlement and an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. Creating this resource on a custom object also requires `config:read` to verify that the type is active. The same applies to `required` on [`lightfield_attribute_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/attribute_definition), which makes a single field required.
 
 ## Example Usage
 
