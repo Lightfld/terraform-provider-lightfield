@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/big"
 	"regexp"
 	"slices"
@@ -44,6 +45,20 @@ var (
 	optionColors   = []string{"RED", "ORANGE", "YELLOW", "LIME", "GREEN", "BLUE", "INDIGO", "PURPLE", "COPPER", "GRAY"}
 	handleServices = []string{"TWITTER", "LINKEDIN", "FACEBOOK", "INSTAGRAM"}
 )
+
+// Built-in fields Lightfield calculates from a record's synced activity. Every custom object type
+// has them, archived until turned on, so a block with one of these keys restores it rather than
+// creating a field. Built-in object types have nothing stored under these keys to manage.
+var summaryFieldValueTypes = map[string]string{
+	"$interactionCount":  "NUMBER",
+	"$lastInteractionAt": "DATETIME",
+	"$nextInteractionAt": "DATETIME",
+}
+
+func isSummaryField(objectType types.String, key types.String) bool {
+	_, summary := summaryFieldValueTypes[key.ValueString()]
+	return summary && !slices.Contains(builtInObjectTypes, objectType.ValueString())
+}
 
 type attributeDefinitionResource struct {
 	client *apiClient
@@ -116,8 +131,9 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 				PlanModifiers: replaceString,
 			},
 			"key": schema.StringAttribute{
-				Required:      true,
-				Description:   "Key of the field: up to 255 lowercase letters and digits separated by single hyphens, not starting with `$`, which marks built-in fields. Changing it archives this field and creates another.",
+				Required: true,
+				Description: "For a new field, use up to 255 lowercase letters and digits separated by single hyphens. Keys starting with `$` are reserved for built-in fields. " +
+					"Use the exact `$key` of a supported `SYSTEM` field to restore it. Changing the key replaces the resource and archives the original field.",
 				PlanModifiers: replaceString,
 			},
 			"label": schema.StringAttribute{
@@ -149,7 +165,7 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"formula": schema.StringAttribute{
 				Optional: true,
-				Description: "Formula of a calculated field. A field can't switch between calculated and entered once it exists. " +
+				Description: "Formula of a calculated field. Omit it for `SYSTEM` fields. A field can't switch between calculated and entered once it exists. " +
 					"Reference another managed field as `{attr:${lightfield_attribute_definition.other.key}}` so it is created first.",
 			},
 			"formula_rendered": schema.StringAttribute{
@@ -158,14 +174,14 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"value_source": schema.StringAttribute{
 				Computed:      true,
-				Description:   "Whether values are entered (`MANUAL`) or calculated from `formula` (`COMPUTED`).",
+				Description:   "How the field gets its values. Users enter `MANUAL` values, a `formula` calculates `COMPUTED` values, and Lightfield maintains read-only `SYSTEM` values. Terraform can only restore or archive a `SYSTEM` field.",
 				PlanModifiers: keepString,
 			},
 			"required": schema.BoolAttribute{
 				Optional: true,
 				Computed: true,
 				Description: "Whether a record must have a value in this field to be created or saved. Needs the validation rules entitlement, and can't be set on calculated fields. " +
-					"Leaving it out keeps what the field has; set false to make a required field optional.",
+					"Omit it to keep the current setting. Set false to make an ordinary field optional. For `SYSTEM` fields, manage requirements through validation rules.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"type_configuration": schema.SingleNestedAttribute{
@@ -266,6 +282,8 @@ func (r *attributeDefinitionResource) ValidateConfig(ctx context.Context, req re
 		labels[label] = true
 	}
 
+	checkSummaryFieldConfig(config, &resp.Diagnostics)
+
 	// The API writes the field before it refuses `required`, which would leave it created but not
 	// in state, so these are refused before anything is sent.
 	switch {
@@ -276,6 +294,29 @@ func (r *attributeDefinitionResource) ValidateConfig(ctx context.Context, req re
 	case config.ValueType.ValueString() == "CHECKBOX" && config.Required.ValueBool():
 		resp.Diagnostics.AddAttributeError(path.Root("required"), "Checkbox fields can't be required",
 			"An unchecked box is a value too. To insist on a checked box, use a lightfield_validation_rule.")
+	}
+}
+
+// A summary field's values and settings are Lightfield's: a block turns it on, and every other
+// setting it gives is checked against what is stored (see summaryFieldMismatches).
+func checkSummaryFieldConfig(config attributeDefinitionModel, diags *diag.Diagnostics) {
+	key := config.Key.ValueString()
+	valueType, summary := summaryFieldValueTypes[key]
+	if !summary || config.Key.IsUnknown() {
+		return
+	}
+	if slices.Contains(builtInObjectTypes, config.ObjectType.ValueString()) {
+		diags.AddAttributeError(path.Root("key"), "This SYSTEM field requires a custom object",
+			fmt.Sprintf("%s has no SYSTEM field %q to restore. Use a custom object's slug as object_type.", config.ObjectType.ValueString(), key))
+		return
+	}
+	if !config.ValueType.IsUnknown() && config.ValueType.ValueString() != valueType {
+		diags.AddAttributeError(path.Root("value_type"), "Wrong value type for a SYSTEM field",
+			fmt.Sprintf("%q is a %s field. Set value_type = %q.", key, valueType, valueType))
+	}
+	if !config.Formula.IsNull() {
+		diags.AddAttributeError(path.Root("formula"), "SYSTEM fields cannot have a formula",
+			fmt.Sprintf("Lightfield maintains the values of %q. Remove formula.", key))
 	}
 }
 
@@ -293,7 +334,14 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	}
 	// a new key or object type is a different field, with nothing to carry over
 	creating := req.State.Raw.IsNull() || !plan.ObjectType.Equal(state.ObjectType) || !plan.Key.Equal(state.Key)
-	if creating {
+	summary := isSummaryField(plan.ObjectType, plan.Key)
+	if plan.Key.IsUnknown() && isSummaryField(state.ObjectType, state.Key) {
+		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
+		return
+	}
+	if summary {
+		r.checkSummaryFieldPlan(ctx, req, resp, state, creating)
+	} else if creating {
 		checkNewKey(&resp.Diagnostics, plan.Key, attributeDefinitionKind)
 	}
 	checkNewOptionIDs(ctx, req, &resp.Diagnostics, creating)
@@ -307,7 +355,9 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	}
 
 	// destroy-and-recreate can't change these: the archived field is restored under the same key
-	refuseChange(&resp.Diagnostics, "value_type", plan.ValueType, state.ValueType, attributeDefinitionKind.noun)
+	if !summary {
+		refuseChange(&resp.Diagnostics, "value_type", plan.ValueType, state.ValueType, attributeDefinitionKind.noun)
+	}
 	if !plan.Formula.IsUnknown() && plan.Formula.IsNull() != state.Formula.IsNull() {
 		detail := "The existing field has entered values, so it can't take a formula. Remove formula, or use a different key to create a calculated field."
 		if !state.Formula.IsNull() {
@@ -325,6 +375,173 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("formula_rendered"), state.FormulaRendered)...)
 	}
 
+}
+
+func refuseUnverifiedSummaryReplacement(diags *diag.Diagnostics) {
+	diags.AddError("Cannot verify the replacement field",
+		"Terraform could archive the current field before checking its replacement. Make sure the destination object exists and the field settings are known at plan time, or add the new field in a separate resource and apply before removing the original.")
+}
+
+// Nothing but `archived` is ever written to a summary field, so everything else a block sets
+// has to match what is stored: a new block is checked against the stored field it would turn
+// on, and an existing one against its state.
+func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, state attributeDefinitionModel, creating bool) {
+	// Terraform can archive the current field first, even with an unchanged key and object
+	// type. It doesn't tell the provider about -replace or replace_triggered_by.
+	existing := !req.State.Raw.IsNull()
+	if existing {
+		if r.client == nil || !req.Config.Raw.IsFullyKnown() {
+			refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
+			return
+		}
+		// Archiving needs config:delete, but restoring the replacement needs config:update.
+		if len(r.client.scopes) > 0 && !slices.Contains(r.client.scopes, "config:update") {
+			resp.Diagnostics.AddError("Cannot verify the replacement field",
+				"The API key lacks config:update. Terraform could archive the current field and then fail to restore its replacement. Grant config:update before planning this SYSTEM field.")
+			return
+		}
+	}
+	var config attributeDefinitionModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	stored := state
+	if creating {
+		// an unknown object type, or one this apply creates, is checked when the field is turned on
+		if r.client == nil || config.ObjectType.IsUnknown() || config.Key.IsUnknown() {
+			return
+		}
+		objectType, key := config.ObjectType.ValueString(), config.Key.ValueString()
+		definitions, err := getDefinitions(ctx, r.client, objectType)
+		if isNotFound(err) {
+			if existing {
+				refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
+			}
+			return
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to read field definitions", err.Error())
+			return
+		}
+		field, found := attributeDefinitionKind.find(definitions, key)
+		if err := summaryFieldProblem(objectType, key, field, found); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("key"), "Cannot restore this SYSTEM field", err.Error())
+			return
+		}
+		// A new block may take over a field from another block being removed in this apply.
+		if existing && field["archived"] != true {
+			resp.Diagnostics.AddAttributeError(path.Root("key"), "SYSTEM field is already enabled", fmt.Sprintf(
+				"%q on %s is already enabled. Terraform could archive the current field and then fail to restore this one. Import %q into a block of its own, or remove the block that manages it and apply before replacing the current field.",
+				key, objectType, objectType+"/"+key))
+			return
+		}
+		if stored, err = summaryFieldModel(ctx, tfsdk.State{Schema: req.Plan.Schema}, config, field); err != nil {
+			resp.Diagnostics.AddError("Unable to map field definition response", err.Error())
+			return
+		}
+	}
+	if existing {
+		checkReplacementObjectType(ctx, r.client, config.ObjectType.ValueString(), &resp.Diagnostics)
+	}
+	for _, mismatch := range summaryFieldMismatches(config, stored) {
+		advice := "Set it to match."
+		if mismatch.unsetKeepsStored {
+			advice = "Set it to match, or leave it out."
+		}
+		resp.Diagnostics.AddAttributeError(mismatch.at, "Setting differs from the SYSTEM field", fmt.Sprintf(
+			"The settings for %q are read-only. %s. %s", config.Key.ValueString(), mismatch, advice))
+	}
+}
+
+// Restoring the field calls waitForObjectTypes. Check its prerequisites before Terraform
+// can archive the current field.
+func checkReplacementObjectType(ctx context.Context, client *apiClient, objectType string, diags *diag.Diagnostics) {
+	if !customObjectSlug.MatchString(objectType) {
+		return
+	}
+	definition, err := getObjectDefinition(ctx, client, objectType)
+	var problem string
+	switch {
+	case isNotFound(err):
+		problem = fmt.Sprintf("There is no custom object type %q.", objectType)
+	case err != nil:
+		problem = fmt.Sprintf("Unable to read the custom object type %q. Reading its settings needs config:read. %s", objectType, describeAPIError(err))
+	case definition.Archived:
+		problem = fmt.Sprintf("The custom object type %q is archived.", objectType)
+	default:
+		return
+	}
+	diags.AddAttributeError(path.Root("object_type"), "Cannot verify the replacement field", problem+
+		" Terraform could archive the current field before restoring its replacement. Make sure the object type is active and readable before planning this field.")
+}
+
+// nil when the stored definition is a summary field that can be turned on
+func summaryFieldProblem(objectType, key string, stored map[string]any, found bool) error {
+	switch {
+	case !found:
+		return fmt.Errorf("%s has no SYSTEM field %q to restore", objectType, key)
+	case stored["id"] == nil || stored["valueSource"] != "SYSTEM":
+		return fmt.Errorf("%q on %s isn't a restorable SYSTEM field", key, objectType)
+	}
+	return nil
+}
+
+// the stored definition as state would hold it, so it compares with a block's settings; shape
+// carries the resource schema
+func summaryFieldModel(ctx context.Context, shape tfsdk.State, known attributeDefinitionModel, field map[string]any) (attributeDefinitionModel, error) {
+	var stored attributeDefinitionModel
+	raw, err := attributeDefinitionState(ctx, shape.Schema, known, maps.Clone(field))
+	if err != nil {
+		return stored, err
+	}
+	shape.Raw = raw
+	if diags := shape.Get(ctx, &stored); diags.HasError() {
+		return stored, fmt.Errorf("%v", diags)
+	}
+	return stored, nil
+}
+
+type summaryFieldMismatch struct {
+	at                 path.Path
+	stored, configured string
+	unsetKeepsStored   bool
+}
+
+func (m summaryFieldMismatch) String() string {
+	return fmt.Sprintf("%s is %s there and %s in this configuration", m.at, m.stored, m.configured)
+}
+
+// A setting the block leaves out keeps what is stored. description and ai_fillable_prompt have
+// no stored default, so leaving them out says the field has none.
+func summaryFieldMismatches(configured, stored attributeDefinitionModel) []summaryFieldMismatch {
+	var mismatches []summaryFieldMismatch
+	compare := func(at path.Path, configured, stored attr.Value, unsetKeepsStored bool) {
+		if configured.IsUnknown() || (unsetKeepsStored && configured.IsNull()) || (stored != nil && configured.Equal(stored)) {
+			return
+		}
+		mismatches = append(mismatches, summaryFieldMismatch{at: at, stored: describeAttr(stored), configured: describeAttr(configured), unsetKeepsStored: unsetKeepsStored})
+	}
+	compare(path.Root("value_type"), configured.ValueType, stored.ValueType, false)
+	compare(path.Root("label"), configured.Label, stored.Label, false)
+	compare(path.Root("description"), configured.Description, stored.Description, false)
+	compare(path.Root("ai_fillable"), configured.AIFillable, stored.AIFillable, true)
+	compare(path.Root("ai_fillable_prompt"), configured.AIFillablePrompt, stored.AIFillablePrompt, false)
+	compare(path.Root("required"), configured.Required, stored.Required, true)
+	if !configured.TypeConfiguration.IsNull() && !configured.TypeConfiguration.IsUnknown() {
+		settings, storedSettings := configured.TypeConfiguration.Attributes(), stored.TypeConfiguration.Attributes()
+		for _, name := range slices.Sorted(maps.Keys(settings)) {
+			compare(path.Root("type_configuration").AtName(name), settings[name], storedSettings[name], true)
+		}
+	}
+	return mismatches
+}
+
+func describeAttr(value attr.Value) string {
+	if value == nil || value.IsNull() {
+		return "not set"
+	}
+	return value.String()
 }
 
 // What the API takes as the ID of an option it creates; options already in state may have older shapes.
@@ -565,12 +782,45 @@ func (r *attributeDefinitionResource) Create(ctx context.Context, req resource.C
 		}
 		return nil
 	}
+	if isSummaryField(plan.ObjectType, plan.Key) {
+		var config attributeDefinitionModel
+		resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		// turned on in place: anything else sent would overwrite what Lightfield keeps for it
+		changes = map[string]any{"archived": false}
+		restorable = func(archived map[string]any) error {
+			return summaryFieldRestoreProblem(ctx, resp.State, config, archived)
+		}
+	}
 	field, err := attributeDefinitionKind.create(ctx, r.client, objectType, key, changes, restorable)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create field definition", err.Error())
 		return
 	}
 	r.setState(ctx, &resp.State, resp.Identity, plan, field, &resp.Diagnostics)
+}
+
+// what the plan checked, again against the field as it is now (or first seen, when this apply
+// created its object type)
+func summaryFieldRestoreProblem(ctx context.Context, shape tfsdk.State, config attributeDefinitionModel, archived map[string]any) error {
+	objectType, key := config.ObjectType.ValueString(), config.Key.ValueString()
+	if err := summaryFieldProblem(objectType, key, archived, true); err != nil {
+		return err
+	}
+	stored, err := summaryFieldModel(ctx, shape, config, archived)
+	if err != nil {
+		return err
+	}
+	var mismatches []string
+	for _, mismatch := range summaryFieldMismatches(config, stored) {
+		mismatches = append(mismatches, mismatch.String())
+	}
+	if len(mismatches) > 0 {
+		return fmt.Errorf("cannot restore SYSTEM field %q on %s. %s. Match the stored settings", key, objectType, strings.Join(mismatches, "; "))
+	}
+	return nil
 }
 
 func (r *attributeDefinitionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -601,6 +851,13 @@ func (r *attributeDefinitionResource) Update(ctx context.Context, req resource.U
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// the plan refuses every change it can see; this keeps a stored setting the config can't
+	// express from being overwritten by the full write below
+	if isSummaryField(plan.ObjectType, plan.Key) {
+		resp.Diagnostics.AddError("Unable to update field definition", fmt.Sprintf(
+			"%q is a SYSTEM field. Terraform can only restore or archive it. Run `terraform apply -refresh-only` and compare the configuration with its stored settings.", plan.Key.ValueString()))
 		return
 	}
 	body := r.writeBody(ctx, plan, false, &resp.Diagnostics)
@@ -634,8 +891,10 @@ func (r *attributeDefinitionResource) Delete(ctx context.Context, req resource.D
 	field, exists, err := attributeDefinitionKind.read(ctx, r.client, objectType, key)
 	if err == nil && exists {
 		changes := map[string]any{"archived": true}
-		// the API only archives a required field when the same request makes it optional
-		if field["required"] == true {
+		// Ordinary required fields must be made optional to archive them. Summary fields
+		// only toggle archived, so leave any conflicting validation rule for the API to report.
+		summary := field["valueSource"] == "SYSTEM" && isSummaryField(state.ObjectType, state.Key)
+		if field["required"] == true && !summary {
 			changes["required"] = false
 		}
 		_, err = attributeDefinitionKind.write(ctx, r.client, objectType, key, changes)
