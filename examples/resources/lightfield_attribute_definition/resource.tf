@@ -25,3 +25,15 @@ resource "lightfield_attribute_definition" "contract_value" {
     decimal_places = 2
   }
 }
+
+# Requires a workspace with unique fields enabled.
+resource "lightfield_attribute_definition" "external_id" {
+  object_type = "$account"
+  key         = "external-id"
+  label       = "External ID"
+  value_type  = "TEXT"
+
+  type_configuration = {
+    unique = true
+  }
+}

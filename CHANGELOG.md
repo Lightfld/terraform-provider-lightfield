@@ -1,3 +1,9 @@
+## (Unreleased)
+
+ENHANCEMENTS:
+
+* resource/lightfield_attribute_definition: set `type_configuration.unique` when creating a custom field. Leave it out to preserve uniqueness or set it to `false` to disable it permanently.
+
 ## 0.3.0 (December 17, 2026)
 
 ENHANCEMENTS:

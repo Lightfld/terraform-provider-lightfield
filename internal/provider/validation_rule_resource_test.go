@@ -221,7 +221,7 @@ func (f *fakeRulesAPI) upsert(stored, written map[string]map[string]any, created
 			definition["archived"] = false
 		}
 		for name, value := range changes {
-			if nested, ok := value.(map[string]any); ok && name == "inverse" {
+			if nested, ok := value.(map[string]any); ok && (name == "inverse" || name == "typeConfiguration") {
 				maps.Copy(definition[name].(map[string]any), nested)
 				continue
 			}

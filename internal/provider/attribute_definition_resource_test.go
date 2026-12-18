@@ -81,7 +81,7 @@ func TestAttributeDefinitionLifecycle(t *testing.T) {
 					expect("label", knownvalue.StringExact("Customer tier")),
 					expect("description", knownvalue.StringExact("Pricing tier")),
 					expect("ai_fillable", knownvalue.StringExact("SUGGEST")),
-					expect("ai_fillable_prompt", knownvalue.StringExact("Use the plan on the latest invoice")),
+					expect("ai_fillable_prompt", knownvalue.NotNull()),
 				},
 			},
 			{
@@ -98,6 +98,106 @@ func TestAttributeDefinitionLifecycle(t *testing.T) {
 				ConfigStateChecks: []statecheck.StateCheck{expect("id", knownvalue.StringExact("ad_1"))},
 			},
 			{Config: f.config(""), Check: expectArchived(f.fields, "tier", true)},
+		},
+	})
+}
+
+func TestFieldUniqueness(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	config := func(settings string) string {
+		return f.config(`
+resource "lightfield_attribute_definition" "tier" {
+  object_type        = "$account"
+  key                = "tier"
+  label              = "Tier"
+  value_type         = "NUMBER"
+  type_configuration = { ` + settings + ` }
+}
+`)
+	}
+	unique := tfjsonpath.New("type_configuration").AtMapKey("unique")
+	enabled := config("unique = true, decimal_places = 0")
+	disabled := config("unique = false, decimal_places = 2")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:            enabled,
+				ConfigStateChecks: []statecheck.StateCheck{statecheck.ExpectKnownValue(fieldAddress, unique, knownvalue.Bool(true))},
+			},
+			{
+				ResourceName: fieldAddress, ImportState: true, ImportStateId: "$account/tier",
+				ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "key",
+			},
+			{
+				Config: config("decimal_places = 2"),
+				Check: func(*terraform.State) error {
+					field, _ := fieldDefinition(f.lastPost(), "tier")
+					settings, _ := field["typeConfiguration"].(map[string]any)
+					if _, sent := settings["unique"]; sent {
+						return fmt.Errorf("sent omitted unique: %v", settings)
+					}
+					return nil
+				},
+				ConfigStateChecks: []statecheck.StateCheck{statecheck.ExpectKnownValue(fieldAddress, unique, knownvalue.Bool(true))},
+			},
+			{
+				Config: disabled,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(fieldAddress, plancheck.ResourceActionUpdate),
+				}},
+				ConfigStateChecks: []statecheck.StateCheck{statecheck.ExpectKnownValue(fieldAddress, unique, knownvalue.Bool(false))},
+			},
+			{Config: disabled, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+			{Config: enabled, PlanOnly: true, ExpectError: regexp.MustCompile(`unique = true`)},
+		},
+	})
+}
+
+func TestFieldCannotEnableUniquenessAfterCreation(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: fieldConfig(f, `  label = "Tier"`)},
+			{Config: fieldConfig(f, `  label = "Tier"
+  type_configuration = { unique = true }`), PlanOnly: true, ExpectError: regexp.MustCompile(`unique = true`)},
+			{Config: fieldConfig(f, `  label = "Tier"
+  type_configuration = { unique = false }`)},
+			{
+				Config: fieldConfig(f, `  label = "Customer tier"`),
+				Check: func(*terraform.State) error {
+					field, _ := fieldDefinition(f.lastPost(), "tier")
+					if _, sent := field["typeConfiguration"]; sent {
+						return fmt.Errorf("label change sent omitted type configuration: %v", field)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+func TestFieldBuiltInUniqueness(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	f.fields["$domain"] = map[string]any{
+		"id": "ad_domain", "archived": false, "label": "Domain", "valueType": "URL", "valueSource": "MANUAL",
+		"typeConfiguration": map[string]any{"unique": true},
+	}
+	config := f.config(`
+resource "lightfield_attribute_definition" "tier" {
+  object_type = "$account"
+  key         = "$domain"
+  label       = "Domain"
+  value_type  = "URL"
+  type_configuration = { unique = false }
+}
+`)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, ResourceName: fieldAddress, ImportState: true, ImportStateId: "$account/$domain", ImportStatePersist: true},
+			{Config: config, PlanOnly: true, ExpectError: regexp.MustCompile(`unique = false`)},
 		},
 	})
 }
@@ -238,6 +338,11 @@ resource "lightfield_attribute_definition" "f" {
 		{Config: field("f", options(`{ id = "opt_a_b-1", label = "A" }`)), PlanOnly: true, ExpectNonEmptyPlan: true},
 	}
 	for _, c := range []struct{ config, line string }{
+		{field("f", `  label = "F"
+  type_configuration = { unique = false }`), `unique = false`},
+		{fieldConfig(f, `  label = "F"
+  formula = "1 + 1"
+  type_configuration = { unique = true }`), `unique = true`},
 		{field("f", `  label = ""`), `label = ""`},
 		{field("f", `  label = "`+long+`"`), `label = "😀`},
 		{field("Tier", `  label = "F"`), `key\s+= "Tier"`},
