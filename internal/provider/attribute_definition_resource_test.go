@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/Lightfld/lightfield-go/option"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -580,11 +582,9 @@ func TestSummaryFieldLabelChangeRejectedAtPlan(t *testing.T) {
 	})
 }
 
-// Terraform skips an update the final plan shows as no change, and the plan refuses every change
-// to a summary field it can see, so no configuration reaches Update; a direct call stands in.
-func TestSummaryFieldUpdateRefused(t *testing.T) {
+func summaryFieldState(t *testing.T, r *attributeDefinitionResource) tfsdk.State {
+	t.Helper()
 	ctx := t.Context()
-	r := &attributeDefinitionResource{}
 	var schemaResp fwresource.SchemaResponse
 	r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
 	state := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
@@ -593,6 +593,37 @@ func TestSummaryFieldUpdateRefused(t *testing.T) {
 			t.Fatal(diags)
 		}
 	}
+	return state
+}
+
+func TestRequiredSummaryFieldDeletePreservesValidationRules(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	asProjects(t, f)
+	seedSummaryFields(f)
+	field := f.fields["$lastInteractionAt"]
+	field["archived"], field["required"] = false, true
+	r := &attributeDefinitionResource{client: newAPIClient(option.WithBaseURL(f.server.URL), option.WithAPIKey("sk_test"))}
+	state := summaryFieldState(t, r)
+	if diags := state.SetAttribute(t.Context(), path.Root("required"), true); diags.HasError() {
+		t.Fatal(diags)
+	}
+	var resp fwresource.DeleteResponse
+	r.Delete(t.Context(), fwresource.DeleteRequest{State: state}, &resp)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "used in validation rules") {
+		t.Fatalf("expected the validation rule conflict, got %v", resp.Diagnostics)
+	}
+	want := map[string]any{"fieldDefinitions": map[string]any{"$lastInteractionAt": map[string]any{"archived": true}}}
+	if len(f.posts) != 1 || !reflect.DeepEqual(f.posts[0], want) {
+		t.Fatalf("writes = %v, want only %v", f.posts, want)
+	}
+}
+
+// Terraform skips an update the final plan shows as no change, and the plan refuses every change
+// to a summary field it can see, so no configuration reaches Update; a direct call stands in.
+func TestSummaryFieldUpdateRefused(t *testing.T) {
+	ctx := t.Context()
+	r := &attributeDefinitionResource{}
+	state := summaryFieldState(t, r)
 	// a nil client panics on any write
 	resp := &fwresource.UpdateResponse{State: state}
 	r.Update(ctx, fwresource.UpdateRequest{Plan: tfsdk.Plan(state), State: state}, resp)
@@ -715,6 +746,321 @@ resource "lightfield_attribute_definition" "last_interaction" {
 				Check: expectArchived(f.fields, "$interactionCount", false),
 			},
 			{Config: config, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+		},
+	})
+}
+
+// a changed key archives the old field before turning on the new one, so the new one is checked first
+func TestSummaryFieldKeyChangeChecksDestinationAtPlan(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setUp func(f *fakeRulesAPI)
+		want  string
+	}{
+		{"wrong label", func(*fakeRulesAPI) {}, `(?m)^\s*\d+:\s+label\s+= "Last interaction"`},
+		{"absent", func(f *fakeRulesAPI) { delete(f.fields, "$nextInteractionAt") }, `projects has no built-in field "\$nextInteractionAt"`},
+		{"not a summary field", func(f *fakeRulesAPI) { f.fields["$nextInteractionAt"]["valueSource"] = "MANUAL" }, `isn't a built-in summary field`},
+		{"already on", func(f *fakeRulesAPI) { f.fields["$nextInteractionAt"]["archived"] = false }, `"\$nextInteractionAt" on projects is already on`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeRulesAPI(t)
+			asProjects(t, f)
+			seedSummaryFields(f)
+			field := func(key string) string {
+				return f.config(`
+resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = "` + key + `"
+  label       = "Last interaction"
+  value_type  = "DATETIME"
+}
+`)
+			}
+			var posts int
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: testProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: field("$lastInteractionAt"), Check: func(*terraform.State) error { posts = len(f.posts); return nil }},
+					{
+						PreConfig:   func() { f.locked(func() { c.setUp(f) }) },
+						Config:      field("$nextInteractionAt"),
+						PlanOnly:    true,
+						ExpectError: regexp.MustCompile(c.want),
+					},
+					{
+						PreConfig: func() {
+							f.locked(func() {
+								if f.fields["$lastInteractionAt"]["archived"] != false || len(f.posts) != posts {
+									t.Fatalf("$lastInteractionAt archived = %v, writes %v", f.fields["$lastInteractionAt"]["archived"], f.posts[posts:])
+								}
+							})
+						},
+						Config:           field("$lastInteractionAt"),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+					},
+				},
+			})
+		})
+	}
+}
+
+// Destroying an ordinary required field also removes its validation rule.
+func TestRequiredFieldReplacementWithActiveSummaryRefusedAtPlan(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	asProjects(t, f)
+	seedSummaryFields(f)
+	f.fields["$lastInteractionAt"]["archived"] = false
+	field := func(key string, required bool) string {
+		return f.config(fmt.Sprintf(`
+resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = %q
+  label       = "Last interaction"
+  required    = %t
+  value_type  = "DATETIME"
+}
+`, key, required))
+	}
+	original := field("visit", true)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: original},
+			{
+				Config:      field("$lastInteractionAt", false),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`"\$lastInteractionAt" on projects is already on`),
+			},
+			{
+				Config:           original,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check: func(*terraform.State) error {
+					if visit := f.fields["visit"]; visit["required"] != true || visit["archived"] != false {
+						return fmt.Errorf("original required field changed: %v", visit)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// A destination that cannot be verified until apply is too late for a replacement.
+// Terraform will already have archived the source by then.
+func TestSummaryFieldReplacementRequiresKnownDestination(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	asProjects(t, f)
+	seedSummaryFields(f)
+	const field = `resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = "$lastInteractionAt"
+  label       = "Last interaction"
+  value_type  = "DATETIME"
+}
+`
+	const late = `resource "terraform_data" "late" { input = "Wrong label" }
+`
+	next := strings.Replace(field, "$lastInteractionAt", "$nextInteractionAt", 1)
+	next = strings.Replace(next, `"Last interaction"`, "terraform_data.late.output", 1)
+	next = strings.Replace(next, "  value_type", "  description = \"Next scheduled meeting\"\n  value_type", 1)
+	refuse := func(body string) resource.TestStep {
+		return resource.TestStep{Config: f.config(body), PlanOnly: true, ExpectError: regexp.MustCompile("Cannot verify the replacement field")}
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: f.config(field)},
+			refuse(late + next),
+			refuse(strings.Replace(field, `"projects"`, `"missing"`, 1)),
+			refuse(late + strings.Replace(field, `"projects"`, "terraform_data.late.output", 1)),
+			refuse(late + strings.Replace(field, `"$lastInteractionAt"`, "terraform_data.late.output", 1)),
+			// unchanged key: Terraform doesn't tell the provider about `-replace` or `replace_triggered_by`
+			refuse(late + strings.Replace(field, `"Last interaction"`, "terraform_data.late.output", 1)),
+			{Config: f.config(field), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}, Check: expectArchived(f.fields, "$lastInteractionAt", false)},
+		},
+	})
+}
+
+// an ordinary field's replacement key can still come from another resource
+func TestOrdinaryFieldReplacementWithDeferredKey(t *testing.T) {
+	for _, objectType := range []string{"$account", "projects"} {
+		t.Run(objectType, func(t *testing.T) {
+			f := newFakeRulesAPI(t)
+			asProjects(t, f)
+			field := `resource "lightfield_attribute_definition" "f" {
+  object_type = "` + objectType + `"
+  key         = "visit"
+  label       = "Visit"
+  value_type  = "DATETIME"
+}
+`
+			// unknown until terraform_data is created, after the plan
+			late := f.config(`resource "terraform_data" "late" { input = "visit-again" }
+` + strings.Replace(field, `"visit"`, "terraform_data.late.output", 1))
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: testProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: f.config(field)},
+					{Config: late, Check: resource.ComposeTestCheckFunc(expectArchived(f.fields, "visit", true), expectArchived(f.fields, "visit-again", false))},
+					{Config: late, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+				},
+			})
+		})
+	}
+}
+
+// a destination that matches is turned on once the old field is archived
+func TestSummaryFieldKeyChange(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	asProjects(t, f)
+	seedSummaryFields(f)
+	field := func(key, label, description string) string {
+		return f.config(`
+resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = "` + key + `"
+  label       = "` + label + `"
+  description = ` + description + `
+  value_type  = "DATETIME"
+}
+`)
+	}
+	next := field("$nextInteractionAt", "Next interaction", `"Next scheduled meeting"`)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: field("$lastInteractionAt", "Last interaction", "null")},
+			{
+				Config: next,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("lightfield_attribute_definition.interaction", plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+				Check:             resource.ComposeTestCheckFunc(expectArchived(f.fields, "$lastInteractionAt", true), expectArchived(f.fields, "$nextInteractionAt", false)),
+				ConfigStateChecks: []statecheck.StateCheck{expectAttrOf("lightfield_attribute_definition.interaction")("id", knownvalue.StringExact("ad_next"))},
+			},
+			{Config: next, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+		},
+	})
+}
+
+// Terraform can archive the source before it tries to restore the destination.
+// Verify both changed keys and forced replacements reject an unusable destination.
+func TestSummaryFieldReplacementChecksObjectTypeAtPlan(t *testing.T) {
+	const field = `resource "terraform_data" "trigger" { input = %q }
+
+resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = %q
+  label       = %q
+  description = %s
+  value_type  = "DATETIME"
+  lifecycle { replace_triggered_by = [terraform_data.trigger] }
+}
+`
+	last := func(trigger string) string {
+		return fmt.Sprintf(field, trigger, "$lastInteractionAt", "Last interaction", "null")
+	}
+	next := fmt.Sprintf(field, "a", "$nextInteractionAt", "Next interaction", `"Next scheduled meeting"`)
+	for _, c := range []struct {
+		name     string
+		endpoint string
+		respond  func(w http.ResponseWriter)
+		want     string
+	}{
+		{"missing", "/v1/objects/projects/settings", func(w http.ResponseWriter) {
+			fakeError(w, http.StatusNotFound, "not found")
+		}, `Cannot verify the replacement field`},
+		{"archived", "/v1/objects/projects/settings", func(w http.ResponseWriter) {
+			fakeJSON(w, http.StatusOK, map[string]any{"id": "objdef_projects", "slug": "projects", "archived": true})
+		}, `custom\s+object\s+type\s+"projects"\s+is\s+archived`},
+		{"settings unreadable", "/v1/objects/projects/settings", func(w http.ResponseWriter) {
+			fakeError(w, http.StatusForbidden, "Missing scope config:read")
+		}, `Missing\s+scope\s+config:read`},
+		{"restore unauthorized", "/v1/auth/validate", func(w http.ResponseWriter) {
+			fakeJSON(w, http.StatusOK, map[string]any{
+				"active": true, "subjectType": "workspace", "tokenType": "api_key",
+				"scopes": []string{"config:read", "config:create", "config:delete", "custom_objects:read"},
+			})
+		}, `Cannot verify the replacement field(?s:.*)config:update`},
+	} {
+		for _, replacement := range []struct{ name, config string }{
+			{"changed key", next},
+			{"forced", last("b")},
+		} {
+			t.Run(c.name+"/"+replacement.name, func(t *testing.T) {
+				f := newFakeRulesAPI(t)
+				asProjects(t, f)
+				seedSummaryFields(f)
+				var broken bool
+				projects := f.server.Config.Handler
+				f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var intercept bool
+					f.locked(func() { intercept = broken && r.URL.Path == c.endpoint })
+					if intercept {
+						c.respond(w)
+						return
+					}
+					projects.ServeHTTP(w, r)
+				})
+				var posts int
+				resource.UnitTest(t, resource.TestCase{
+					ProtoV6ProviderFactories: testProviderFactories,
+					Steps: []resource.TestStep{
+						{Config: f.config(last("a"))},
+						{
+							PreConfig:   func() { f.locked(func() { posts, broken = len(f.posts), true }) },
+							Config:      f.config(replacement.config),
+							PlanOnly:    true,
+							ExpectError: regexp.MustCompile(c.want),
+						},
+						{
+							PreConfig: func() {
+								f.locked(func() {
+									if f.fields["$lastInteractionAt"]["archived"] != false || len(f.posts) != posts {
+										t.Fatalf("$lastInteractionAt archived = %v, writes %v", f.fields["$lastInteractionAt"]["archived"], f.posts[posts:])
+									}
+									broken = false
+								})
+							},
+							Config:           f.config(last("a")),
+							ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+						},
+					},
+				})
+			})
+		}
+	}
+}
+
+// a forced replacement whose settings check out archives the field and turns it on again
+func TestSummaryFieldForcedReplacement(t *testing.T) {
+	f := newFakeRulesAPI(t)
+	asProjects(t, f)
+	seedSummaryFields(f)
+	field := func(trigger string) string {
+		return f.config(`resource "terraform_data" "trigger" { input = "` + trigger + `" }
+
+resource "lightfield_attribute_definition" "interaction" {
+  object_type = "projects"
+  key         = "$lastInteractionAt"
+  label       = "Last interaction"
+  value_type  = "DATETIME"
+  lifecycle { replace_triggered_by = [terraform_data.trigger] }
+}
+`)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: field("a")},
+			{
+				Config: field("b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("lightfield_attribute_definition.interaction", plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+				Check:             expectArchived(f.fields, "$lastInteractionAt", false),
+				ConfigStateChecks: []statecheck.StateCheck{expectAttrOf("lightfield_attribute_definition.interaction")("id", knownvalue.StringExact("ad_last"))},
+			},
 		},
 	})
 }

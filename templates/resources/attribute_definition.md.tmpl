@@ -9,7 +9,7 @@ description: |-
 
 {{ .Description | trimspace }}
 
-Requires an API key with the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:create`, `config:update` and `config:delete`. For custom objects, also grant `config:read` so the provider can check that the object type exists and is active.
+Use an API key that acts as a workspace owner or admin. Grant the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:update` and `config:delete`. Custom objects also need `config:read` to check that the type exists and is active. Grant `config:create` to create new fields. Restoring a built-in summary field only updates an existing definition.
 
 ## Example Usage
 
@@ -27,7 +27,7 @@ Requires an API key with the object type's read scope (`accounts:read`, `contact
 
 - `required` needs the validation rules entitlement. Leaving it out keeps what the field has; `required = false` makes the field optional.
 - Calculated and checkbox fields can't be required; the plan refuses them.
-- The API only archives a required field when the same request makes it optional, so destroying one sends both.
+- Destroying an ordinary required field makes it optional and archives it in one request. For a required built-in summary field, remove the requirement from the validation rules before destroying the resource. Terraform can only change whether that field is archived.
 - Rules that go beyond a single required field are managed with [`lightfield_validation_rule`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/validation_rule).
 
 ### Formula fields
@@ -50,6 +50,12 @@ The summary counts the record's linked emails, meetings and eligible LinkedIn an
 - Omit `formula`.
 - These three keys work on custom objects only. Other keys starting with `$` still cannot be created.
 - Import a field that is already on with `<object_type>/$key`, for example `project/$lastInteractionAt`.
+
+### Replacing a field
+
+Terraform can archive the original field before enabling its replacement. For an existing summary field or a replacement with a known summary key, the provider checks the settings, object type and restore permission at plan time. This includes forced replacements. The settings must be known and the object type must be active and readable. A new resource can still enable a summary field in the same apply that creates its object type.
+
+When changing an ordinary field to a summary field, use a literal key. If the key is unknown until apply, the provider cannot check the destination during planning. In that case, enable the new field in a separate resource and apply before removing the original.
 
 {{ .SchemaMarkdown | trimspace }}
 

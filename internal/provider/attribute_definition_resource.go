@@ -335,11 +335,14 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	// a new key or object type is a different field, with nothing to carry over
 	creating := req.State.Raw.IsNull() || !plan.ObjectType.Equal(state.ObjectType) || !plan.Key.Equal(state.Key)
 	summary := isSummaryField(plan.ObjectType, plan.Key)
-	if creating && !summary {
-		checkNewKey(&resp.Diagnostics, plan.Key, attributeDefinitionKind)
+	if plan.Key.IsUnknown() && isSummaryField(state.ObjectType, state.Key) {
+		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
+		return
 	}
 	if summary {
 		r.checkSummaryFieldPlan(ctx, req, resp, state, creating)
+	} else if creating {
+		checkNewKey(&resp.Diagnostics, plan.Key, attributeDefinitionKind)
 	}
 	checkNewOptionIDs(ctx, req, &resp.Diagnostics, creating)
 	// the API keeps AI fill on a calculated field that already has it, but won't turn it on
@@ -352,7 +355,9 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	}
 
 	// destroy-and-recreate can't change these: the archived field is restored under the same key
-	refuseChange(&resp.Diagnostics, "value_type", plan.ValueType, state.ValueType, attributeDefinitionKind.noun)
+	if !summary {
+		refuseChange(&resp.Diagnostics, "value_type", plan.ValueType, state.ValueType, attributeDefinitionKind.noun)
+	}
 	if !plan.Formula.IsUnknown() && plan.Formula.IsNull() != state.Formula.IsNull() {
 		detail := "The existing field has entered values, so it can't take a formula. Remove formula, or use a different key to create a calculated field."
 		if !state.Formula.IsNull() {
@@ -372,10 +377,30 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 
 }
 
+func refuseUnverifiedSummaryReplacement(diags *diag.Diagnostics) {
+	diags.AddError("Cannot verify the replacement field",
+		"Terraform could archive the current field before checking its replacement. Make sure the destination object exists and the field settings are known at plan time, or add the new field in a separate resource and apply before removing the original.")
+}
+
 // Nothing but `archived` is ever written to a summary field, so everything else a block sets
 // has to match what is stored: a new block is checked against the stored field it would turn
 // on, and an existing one against its state.
 func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, state attributeDefinitionModel, creating bool) {
+	// Terraform can archive the current field first, even with an unchanged key and object
+	// type. It doesn't tell the provider about -replace or replace_triggered_by.
+	existing := !req.State.Raw.IsNull()
+	if existing {
+		if r.client == nil || !req.Config.Raw.IsFullyKnown() {
+			refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
+			return
+		}
+		// Archiving needs config:delete, but restoring the replacement needs config:update.
+		if len(r.client.scopes) > 0 && !slices.Contains(r.client.scopes, "config:update") {
+			resp.Diagnostics.AddError("Cannot verify the replacement field",
+				"The API key lacks config:update. Terraform could archive the current field and then fail to restore its replacement. Grant config:update before planning an existing summary field.")
+			return
+		}
+	}
 	var config attributeDefinitionModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
@@ -390,6 +415,9 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		objectType, key := config.ObjectType.ValueString(), config.Key.ValueString()
 		definitions, err := getDefinitions(ctx, r.client, objectType)
 		if isNotFound(err) {
+			if existing {
+				refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
+			}
 			return
 		}
 		if err != nil {
@@ -401,10 +429,20 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 			resp.Diagnostics.AddAttributeError(path.Root("key"), "Can't turn on this built-in field", err.Error())
 			return
 		}
+		// A new block may take over a field from another block being removed in this apply.
+		if existing && field["archived"] != true {
+			resp.Diagnostics.AddAttributeError(path.Root("key"), "Built-in field is already on", fmt.Sprintf(
+				"%q on %s is already on. Terraform could archive the current field and then fail to restore this one. Import %q into a block of its own, or remove the block that manages it and apply before replacing the current field.",
+				key, objectType, objectType+"/"+key))
+			return
+		}
 		if stored, err = summaryFieldModel(ctx, tfsdk.State{Schema: req.Plan.Schema}, config, field); err != nil {
 			resp.Diagnostics.AddError("Unable to map field definition response", err.Error())
 			return
 		}
+	}
+	if existing {
+		checkReplacementObjectType(ctx, r.client, config.ObjectType.ValueString(), &resp.Diagnostics)
 	}
 	for _, mismatch := range summaryFieldMismatches(config, stored) {
 		advice := "Set it to match."
@@ -414,6 +452,28 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		resp.Diagnostics.AddAttributeError(mismatch.at, "Doesn't match the built-in field", fmt.Sprintf(
 			"Lightfield keeps what it stores for %q: %s. %s", config.Key.ValueString(), mismatch, advice))
 	}
+}
+
+// Restoring the field calls waitForObjectTypes. Check its prerequisites before Terraform
+// can archive the current field.
+func checkReplacementObjectType(ctx context.Context, client *apiClient, objectType string, diags *diag.Diagnostics) {
+	if !customObjectSlug.MatchString(objectType) {
+		return
+	}
+	definition, err := getObjectDefinition(ctx, client, objectType)
+	var problem string
+	switch {
+	case isNotFound(err):
+		problem = fmt.Sprintf("There is no custom object type %q.", objectType)
+	case err != nil:
+		problem = fmt.Sprintf("Unable to read the custom object type %q. Reading its settings needs config:read. %s", objectType, describeAPIError(err))
+	case definition.Archived:
+		problem = fmt.Sprintf("The custom object type %q is archived.", objectType)
+	default:
+		return
+	}
+	diags.AddAttributeError(path.Root("object_type"), "Cannot verify the replacement field", problem+
+		" Terraform could archive the current field before restoring its replacement. Make sure the object type is active and readable before planning this field.")
 }
 
 // nil when the stored definition is a summary field that can be turned on
@@ -831,8 +891,10 @@ func (r *attributeDefinitionResource) Delete(ctx context.Context, req resource.D
 	field, exists, err := attributeDefinitionKind.read(ctx, r.client, objectType, key)
 	if err == nil && exists {
 		changes := map[string]any{"archived": true}
-		// the API only archives a required field when the same request makes it optional
-		if field["required"] == true {
+		// Ordinary required fields must be made optional to archive them. Summary fields
+		// only toggle archived, so leave any conflicting validation rule for the API to report.
+		summary := field["valueSource"] == "SYSTEM" && isSummaryField(state.ObjectType, state.Key)
+		if field["required"] == true && !summary {
 			changes["required"] = false
 		}
 		_, err = attributeDefinitionKind.write(ctx, r.client, objectType, key, changes)
