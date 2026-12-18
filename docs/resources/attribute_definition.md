@@ -41,6 +41,18 @@ resource "lightfield_attribute_definition" "contract_value" {
     decimal_places = 2
   }
 }
+
+# Requires a workspace with unique fields enabled.
+resource "lightfield_attribute_definition" "external_id" {
+  object_type = "$account"
+  key         = "external-id"
+  label       = "External ID"
+  value_type  = "TEXT"
+
+  type_configuration = {
+    unique = true
+  }
+}
 ```
 
 ## Behavior
@@ -161,10 +173,7 @@ Optional:
 - `handle_service` (String) For `SOCIAL_HANDLE` fields. One of `TWITTER`, `LINKEDIN`, `FACEBOOK`, `INSTAGRAM`.
 - `multiple_values` (Boolean) For `EMAIL`, `TELEPHONE` and `URL` fields.
 - `options` (Attributes List) Full option list of a `SINGLE_SELECT` or `MULTI_SELECT` field, in display order. Options left out are removed, which clears them from records. (see [below for nested schema](#nestedatt--type_configuration--options))
-
-Read-Only:
-
-- `unique` (Boolean) Whether values must be unique, on `EMAIL`, `TELEPHONE`, `URL` and `SOCIAL_HANDLE` fields. Read-only: the API doesn't let it be set or changed.
+- `unique` (Boolean) Require unique values on a `TEXT`, `NUMBER`, `EMAIL`, `TELEPHONE`, `URL`, `SOCIAL_HANDLE` field. You can enable uniqueness only when creating a custom field in a workspace with unique fields enabled. Set `false` to disable uniqueness permanently, or omit to keep the current setting. Calculated fields can't be unique. Built-in fields keep their original setting.
 
 <a id="nestedatt--type_configuration--options"></a>
 ### Nested Schema for `type_configuration.options`

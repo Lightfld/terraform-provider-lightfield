@@ -42,8 +42,10 @@ var (
 		"ADDRESS", "CHECKBOX", "CURRENCY", "DATE", "DATETIME", "EMAIL", "FULL_NAME",
 		"MULTI_SELECT", "NUMBER", "SINGLE_SELECT", "SOCIAL_HANDLE", "TELEPHONE", "TEXT", "URL",
 	}
-	optionColors   = []string{"RED", "ORANGE", "YELLOW", "LIME", "GREEN", "BLUE", "INDIGO", "PURPLE", "COPPER", "GRAY"}
-	handleServices = []string{"TWITTER", "LINKEDIN", "FACEBOOK", "INSTAGRAM"}
+	optionColors     = []string{"RED", "ORANGE", "YELLOW", "LIME", "GREEN", "BLUE", "INDIGO", "PURPLE", "COPPER", "GRAY"}
+	handleServices   = []string{"TWITTER", "LINKEDIN", "FACEBOOK", "INSTAGRAM"}
+	uniqueFieldTypes = []string{"TEXT", "NUMBER", "EMAIL", "TELEPHONE", "URL", "SOCIAL_HANDLE"}
+	uniquePath       = path.Root("type_configuration").AtName("unique")
 )
 
 // Built-in fields Lightfield calculates from a record's synced activity. Every custom object type
@@ -239,8 +241,12 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 						PlanModifiers: []planmodifier.Number{numberplanmodifier.UseStateForUnknown()},
 					},
 					"unique": schema.BoolAttribute{
-						Computed:      true,
-						Description:   "Whether values must be unique, on `EMAIL`, `TELEPHONE`, `URL` and `SOCIAL_HANDLE` fields. Read-only: the API doesn't let it be set or changed.",
+						Optional: true,
+						Computed: true,
+						Description: "Require unique values on a `" + strings.Join(uniqueFieldTypes, "`, `") + "` field. " +
+							"You can enable uniqueness only when creating a custom field in a workspace with unique fields enabled. " +
+							"Set `false` to disable uniqueness permanently, or omit to keep the current setting. " +
+							"Calculated fields can't be unique. Built-in fields keep their original setting.",
 						PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 					},
 					"multiple_values": schema.BoolAttribute{
@@ -267,6 +273,18 @@ func (r *attributeDefinitionResource) ValidateConfig(ctx context.Context, req re
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	var unique types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, uniquePath, &unique)...)
+	if !unique.IsNull() && !unique.IsUnknown() {
+		if isSet(config.ValueType) && !slices.Contains(uniqueFieldTypes, config.ValueType.ValueString()) {
+			resp.Diagnostics.AddAttributeError(uniquePath, "This field type doesn't support uniqueness",
+				"Remove `unique`. Supported field types are "+strings.Join(uniqueFieldTypes, ", ")+".")
+		}
+		if unique.ValueBool() && isSet(config.Formula) {
+			resp.Diagnostics.AddAttributeError(uniquePath, "Calculated fields can't be unique",
+				"Remove `unique` or set it to false.")
+		}
 	}
 	options, _ := selectOptionsAt(ctx, req.Config)
 	labels := map[string]bool{}
@@ -352,6 +370,23 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	}
 	if creating {
 		return
+	}
+
+	var unique, previous types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, uniquePath, &unique)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, uniquePath, &previous)...)
+	if !unique.IsNull() && !unique.IsUnknown() && unique.ValueBool() != previous.ValueBool() {
+		switch {
+		case strings.HasPrefix(plan.Key.ValueString(), "$"):
+			resp.Diagnostics.AddAttributeError(uniquePath, "Built-in fields keep their uniqueness setting",
+				"Omit `unique` to keep the setting Lightfield manages.")
+		case unique.ValueBool():
+			resp.Diagnostics.AddAttributeError(uniquePath, "Uniqueness can only be enabled on a new field",
+				"Omit `unique` or choose a new key. Reusing the key restores the existing field.")
+		default:
+			resp.Diagnostics.AddAttributeWarning(uniquePath, "Disabling uniqueness is permanent",
+				"This field will accept duplicate values. You can't turn uniqueness back on for this key.")
+		}
 	}
 
 	// destroy-and-recreate can't change these: the archived field is restored under the same key
@@ -682,6 +717,9 @@ func (r *attributeDefinitionResource) writeBody(ctx context.Context, plan attrib
 			decimalPlaces, _ := configuration.DecimalPlaces.ValueBigFloat().Int64()
 			typeConfiguration["decimalPlaces"] = decimalPlaces
 		}
+		if !configuration.Unique.IsNull() && !configuration.Unique.IsUnknown() {
+			typeConfiguration["unique"] = configuration.Unique.ValueBool()
+		}
 		if !configuration.MultipleValues.IsNull() && !configuration.MultipleValues.IsUnknown() {
 			typeConfiguration["multipleValues"] = configuration.MultipleValues.ValueBool()
 		}
@@ -861,12 +899,23 @@ func (r *attributeDefinitionResource) Update(ctx context.Context, req resource.U
 		return
 	}
 	body := r.writeBody(ctx, plan, false, &resp.Diagnostics)
+	var unique types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, uniquePath, &unique)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	changes, _ := fieldDefinition(body, plan.Key.ValueString())
 	// every `required` sent rewrites the object's validation rules
 	if plan.Required.Equal(state.Required) {
-		delete(body[attributeDefinitionKind.section].(map[string]any)[plan.Key.ValueString()].(map[string]any), "required")
+		delete(changes, "required")
+	}
+	// The plan may carry a prior value even when the user omitted unique.
+	if unique.IsNull() || unique.IsUnknown() {
+		settings, _ := changes["typeConfiguration"].(map[string]any)
+		delete(settings, "unique")
+		if len(settings) == 0 {
+			delete(changes, "typeConfiguration")
+		}
 	}
 	written, err := postDefinitions(ctx, r.client, plan.ObjectType.ValueString(), body)
 	if err != nil {

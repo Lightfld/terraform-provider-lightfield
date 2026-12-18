@@ -2,6 +2,7 @@
 
 ENHANCEMENTS:
 
+* resource/lightfield_attribute_definition: set `type_configuration.unique` when creating a custom field. Leave it out to preserve uniqueness or set it to `false` to disable it permanently.
 * resource/lightfield_attribute_definition: restore or archive read-only `SYSTEM` fields on custom objects. Lightfield maintains the values of the three supported fields (`$interactionCount`, `$lastInteractionAt` and `$nextInteractionAt`).
 
 ## 0.3.0 (December 17, 2026)
