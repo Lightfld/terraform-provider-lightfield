@@ -4,7 +4,9 @@ resource "lightfield_object_definition" "project" {
   label_plural   = "Projects"
 }
 
-# Match each field’s stored label and description.
+# Each key restores a SYSTEM field. Lightfield maintains its values.
+# Match the stored label, description and value_type. Omit formula and value_source.
+# Import an enabled field instead, for example with the ID project/$lastInteractionAt.
 resource "lightfield_attribute_definition" "project_last_interaction" {
   object_type = lightfield_object_definition.project.slug
   key         = "$lastInteractionAt"

@@ -132,8 +132,8 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"key": schema.StringAttribute{
 				Required: true,
-				Description: "Key of the field: up to 255 lowercase letters and digits separated by single hyphens, not starting with `$`, which marks built-in fields. Changing it archives this field and creates another. " +
-					"On a custom object, `$interactionCount`, `$lastInteractionAt` and `$nextInteractionAt` turn on that built-in summary field instead.",
+				Description: "For a new field, use up to 255 lowercase letters and digits separated by single hyphens. Keys starting with `$` are reserved for built-in fields. " +
+					"Use the exact `$key` of a supported `SYSTEM` field to restore it. Changing the key replaces the resource and archives the original field.",
 				PlanModifiers: replaceString,
 			},
 			"label": schema.StringAttribute{
@@ -165,7 +165,7 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"formula": schema.StringAttribute{
 				Optional: true,
-				Description: "Formula of a calculated field. A field can't switch between calculated and entered once it exists. " +
+				Description: "Formula of a calculated field. Omit it for `SYSTEM` fields. A field can't switch between calculated and entered once it exists. " +
 					"Reference another managed field as `{attr:${lightfield_attribute_definition.other.key}}` so it is created first.",
 			},
 			"formula_rendered": schema.StringAttribute{
@@ -174,14 +174,14 @@ func (r *attributeDefinitionResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"value_source": schema.StringAttribute{
 				Computed:      true,
-				Description:   "Whether values are entered (`MANUAL`), calculated from `formula` (`COMPUTED`), or calculated by Lightfield (`SYSTEM`, the built-in summary fields).",
+				Description:   "How the field gets its values. Users enter `MANUAL` values, a `formula` calculates `COMPUTED` values, and Lightfield maintains read-only `SYSTEM` values. Terraform can only restore or archive a `SYSTEM` field.",
 				PlanModifiers: keepString,
 			},
 			"required": schema.BoolAttribute{
 				Optional: true,
 				Computed: true,
 				Description: "Whether a record must have a value in this field to be created or saved. Needs the validation rules entitlement, and can't be set on calculated fields. " +
-					"Leaving it out keeps what the field has; set false to make a required field optional.",
+					"Omit it to keep the current setting. Set false to make an ordinary field optional. For `SYSTEM` fields, manage requirements through validation rules.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"type_configuration": schema.SingleNestedAttribute{
@@ -306,17 +306,17 @@ func checkSummaryFieldConfig(config attributeDefinitionModel, diags *diag.Diagno
 		return
 	}
 	if slices.Contains(builtInObjectTypes, config.ObjectType.ValueString()) {
-		diags.AddAttributeError(path.Root("key"), "Only custom objects turn on built-in summary fields",
-			fmt.Sprintf("%s has no stored %q to turn on or manage. Use a custom object's slug as object_type.", config.ObjectType.ValueString(), key))
+		diags.AddAttributeError(path.Root("key"), "This SYSTEM field requires a custom object",
+			fmt.Sprintf("%s has no SYSTEM field %q to restore. Use a custom object's slug as object_type.", config.ObjectType.ValueString(), key))
 		return
 	}
 	if !config.ValueType.IsUnknown() && config.ValueType.ValueString() != valueType {
-		diags.AddAttributeError(path.Root("value_type"), "Wrong value type for a built-in field",
+		diags.AddAttributeError(path.Root("value_type"), "Wrong value type for a SYSTEM field",
 			fmt.Sprintf("%q is a %s field. Set value_type = %q.", key, valueType, valueType))
 	}
 	if !config.Formula.IsNull() {
-		diags.AddAttributeError(path.Root("formula"), "Can't be set on a built-in summary field",
-			fmt.Sprintf("Lightfield calculates %q from synced activity. Remove formula.", key))
+		diags.AddAttributeError(path.Root("formula"), "SYSTEM fields cannot have a formula",
+			fmt.Sprintf("Lightfield maintains the values of %q. Remove formula.", key))
 	}
 }
 
@@ -397,7 +397,7 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		// Archiving needs config:delete, but restoring the replacement needs config:update.
 		if len(r.client.scopes) > 0 && !slices.Contains(r.client.scopes, "config:update") {
 			resp.Diagnostics.AddError("Cannot verify the replacement field",
-				"The API key lacks config:update. Terraform could archive the current field and then fail to restore its replacement. Grant config:update before planning an existing summary field.")
+				"The API key lacks config:update. Terraform could archive the current field and then fail to restore its replacement. Grant config:update before planning this SYSTEM field.")
 			return
 		}
 	}
@@ -426,13 +426,13 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		}
 		field, found := attributeDefinitionKind.find(definitions, key)
 		if err := summaryFieldProblem(objectType, key, field, found); err != nil {
-			resp.Diagnostics.AddAttributeError(path.Root("key"), "Can't turn on this built-in field", err.Error())
+			resp.Diagnostics.AddAttributeError(path.Root("key"), "Cannot restore this SYSTEM field", err.Error())
 			return
 		}
 		// A new block may take over a field from another block being removed in this apply.
 		if existing && field["archived"] != true {
-			resp.Diagnostics.AddAttributeError(path.Root("key"), "Built-in field is already on", fmt.Sprintf(
-				"%q on %s is already on. Terraform could archive the current field and then fail to restore this one. Import %q into a block of its own, or remove the block that manages it and apply before replacing the current field.",
+			resp.Diagnostics.AddAttributeError(path.Root("key"), "SYSTEM field is already enabled", fmt.Sprintf(
+				"%q on %s is already enabled. Terraform could archive the current field and then fail to restore this one. Import %q into a block of its own, or remove the block that manages it and apply before replacing the current field.",
 				key, objectType, objectType+"/"+key))
 			return
 		}
@@ -449,8 +449,8 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		if mismatch.unsetKeepsStored {
 			advice = "Set it to match, or leave it out."
 		}
-		resp.Diagnostics.AddAttributeError(mismatch.at, "Doesn't match the built-in field", fmt.Sprintf(
-			"Lightfield keeps what it stores for %q: %s. %s", config.Key.ValueString(), mismatch, advice))
+		resp.Diagnostics.AddAttributeError(mismatch.at, "Setting differs from the SYSTEM field", fmt.Sprintf(
+			"The settings for %q are read-only. %s. %s", config.Key.ValueString(), mismatch, advice))
 	}
 }
 
@@ -480,9 +480,9 @@ func checkReplacementObjectType(ctx context.Context, client *apiClient, objectTy
 func summaryFieldProblem(objectType, key string, stored map[string]any, found bool) error {
 	switch {
 	case !found:
-		return fmt.Errorf("%s has no built-in field %q to turn on", objectType, key)
+		return fmt.Errorf("%s has no SYSTEM field %q to restore", objectType, key)
 	case stored["id"] == nil || stored["valueSource"] != "SYSTEM":
-		return fmt.Errorf("%q on %s isn't a built-in summary field that can be turned on", key, objectType)
+		return fmt.Errorf("%q on %s isn't a restorable SYSTEM field", key, objectType)
 	}
 	return nil
 }
@@ -818,7 +818,7 @@ func summaryFieldRestoreProblem(ctx context.Context, shape tfsdk.State, config a
 		mismatches = append(mismatches, mismatch.String())
 	}
 	if len(mismatches) > 0 {
-		return fmt.Errorf("turning on the built-in field %q on %s keeps what Lightfield stores for it, but %s. Set them to match", key, objectType, strings.Join(mismatches, "; "))
+		return fmt.Errorf("cannot restore SYSTEM field %q on %s. %s. Match the stored settings", key, objectType, strings.Join(mismatches, "; "))
 	}
 	return nil
 }
@@ -857,7 +857,7 @@ func (r *attributeDefinitionResource) Update(ctx context.Context, req resource.U
 	// express from being overwritten by the full write below
 	if isSummaryField(plan.ObjectType, plan.Key) {
 		resp.Diagnostics.AddError("Unable to update field definition", fmt.Sprintf(
-			"%q is a built-in summary field, and Lightfield keeps its settings. Its stored settings differ from what Terraform can write; run `terraform apply -refresh-only` and compare.", plan.Key.ValueString()))
+			"%q is a SYSTEM field. Terraform can only restore or archive it. Run `terraform apply -refresh-only` and compare the configuration with its stored settings.", plan.Key.ValueString()))
 		return
 	}
 	body := r.writeBody(ctx, plan, false, &resp.Diagnostics)

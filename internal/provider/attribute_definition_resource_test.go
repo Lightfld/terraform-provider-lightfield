@@ -490,15 +490,15 @@ func TestSummaryFieldRestoreRefusals(t *testing.T) {
 		want    string
 		atApply bool // a field that is already on may be held by a block this apply removes
 	}{
-		{"absent", nil, `projects has no built-in field "\$lastInteractionAt" to turn on`, false},
-		{"not a summary field", map[string]any{"id": "ad_x", "archived": true, "label": "Last interaction", "valueType": "DATETIME", "valueSource": "MANUAL"}, `isn't a built-in summary field`, false},
-		{"no stored definition", map[string]any{"archived": true, "label": "Last interaction", "valueType": "DATETIME", "valueSource": "SYSTEM"}, `isn't a built-in summary field`, false},
+		{"absent", nil, `projects has no SYSTEM field "\$lastInteractionAt" to restore`, false},
+		{"not a summary field", map[string]any{"id": "ad_x", "archived": true, "label": "Last interaction", "valueType": "DATETIME", "valueSource": "MANUAL"}, `isn't a restorable SYSTEM field`, false},
+		{"no stored definition", map[string]any{"archived": true, "label": "Last interaction", "valueType": "DATETIME", "valueSource": "SYSTEM"}, `isn't a restorable SYSTEM field`, false},
 		{"label differs", archivedSummaryField("ad_last", "Latest touch", "DATETIME"), `label\s+is\s+"Latest\s+touch"\s+there\s+and\s+"Last\s+interaction"\s+in\s+this\s+configuration`, false},
 		{"description differs", func() map[string]any {
 			field := archivedSummaryField("ad_last", "Last interaction", "DATETIME")
 			field["description"] = "Most recent meeting or email"
 			return field
-		}(), `description\s+is\s+"Most recent meeting or email"\s+there\s+and\s+not\s+set`, false},
+		}(), `description\s+is\s+"Most\s+recent\s+meeting\s+or\s+email"\s+there\s+and\s+not\s+set`, false},
 		{"already on", func() map[string]any {
 			field := archivedSummaryField("ad_last", "Last interaction", "DATETIME")
 			field["archived"] = false
@@ -758,9 +758,9 @@ func TestSummaryFieldKeyChangeChecksDestinationAtPlan(t *testing.T) {
 		want  string
 	}{
 		{"wrong label", func(*fakeRulesAPI) {}, `(?m)^\s*\d+:\s+label\s+= "Last interaction"`},
-		{"absent", func(f *fakeRulesAPI) { delete(f.fields, "$nextInteractionAt") }, `projects has no built-in field "\$nextInteractionAt"`},
-		{"not a summary field", func(f *fakeRulesAPI) { f.fields["$nextInteractionAt"]["valueSource"] = "MANUAL" }, `isn't a built-in summary field`},
-		{"already on", func(f *fakeRulesAPI) { f.fields["$nextInteractionAt"]["archived"] = false }, `"\$nextInteractionAt" on projects is already on`},
+		{"absent", func(f *fakeRulesAPI) { delete(f.fields, "$nextInteractionAt") }, `projects has no SYSTEM field "\$nextInteractionAt"`},
+		{"not a summary field", func(f *fakeRulesAPI) { f.fields["$nextInteractionAt"]["valueSource"] = "MANUAL" }, `isn't a restorable SYSTEM field`},
+		{"already on", func(f *fakeRulesAPI) { f.fields["$nextInteractionAt"]["archived"] = false }, `"\$nextInteractionAt" on projects is already enabled`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeRulesAPI(t)
@@ -829,7 +829,7 @@ resource "lightfield_attribute_definition" "interaction" {
 			{
 				Config:      field("$lastInteractionAt", false),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`"\$lastInteractionAt" on projects is already on`),
+				ExpectError: regexp.MustCompile(`"\$lastInteractionAt" on projects is already enabled`),
 			},
 			{
 				Config:           original,

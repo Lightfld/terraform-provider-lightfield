@@ -9,7 +9,7 @@ description: |-
 
 A field on an object type. Destroying it archives the field; its key stays taken by a field of this type.
 
-Use an API key that acts as a workspace owner or admin. Grant the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:update` and `config:delete`. Custom objects also need `config:read` to check that the type exists and is active. Grant `config:create` to create new fields. Restoring a built-in summary field only updates an existing definition.
+Use an API key that acts as a workspace owner or admin. Grant the object type's read scope (`accounts:read`, `contacts:read`, `opportunities:read` or `custom_objects:read`) plus `config:update` and `config:delete`. Custom objects also need `config:read` to check that the type exists and is active. Grant `config:create` to create new fields. Restoring a `SYSTEM` field does not require `config:create`.
 
 ## Example Usage
 
@@ -53,9 +53,9 @@ resource "lightfield_attribute_definition" "contract_value" {
 
 ### Required fields
 
-- `required` needs the validation rules entitlement. Leaving it out keeps what the field has; `required = false` makes the field optional.
+- `required` needs the validation rules entitlement. Omit it to keep the current setting. Use `required = false` to make an ordinary field optional.
 - Calculated and checkbox fields can't be required; the plan refuses them.
-- Destroying an ordinary required field makes it optional and archives it in one request. For a required built-in summary field, remove the requirement from the validation rules before destroying the resource. Terraform can only change whether that field is archived.
+- Destroying an ordinary required field makes it optional and archives it in one request. For a required `SYSTEM` field, remove the requirement from the validation rules before destroying the resource. Terraform can only change whether that field is archived.
 - Rules that go beyond a single required field are managed with [`lightfield_validation_rule`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/validation_rule).
 
 ### Formula fields
@@ -66,11 +66,33 @@ The API refuses to archive a field or relationship while an active formula or va
 - To remove a source field and change the formula that uses it, make two edits: change the formula and apply, then remove the source field and apply. In one edit Terraform archives the source first, the API refuses, and the formula change never runs.
 - If a destroy stops with `This field is used in formulas for ...`, run it again: the formula field was archived in the first run.
 
-### Built-in summary fields
+### Managing SYSTEM fields
 
-Custom objects have three read-only fields that summarize activity: `$interactionCount` (`NUMBER`), `$lastInteractionAt` (`DATETIME`) and `$nextInteractionAt` (`DATETIME`). Lightfield calculates them, and they start archived. Declare each field you want to restore. Destroying the resource archives that field again.
+Lightfield maintains the values of fields with `value_source = "SYSTEM"`. These fields are read-only and start archived. Terraform reports `value_source` in state. Select the field by its `key` and leave `value_source` out of the configuration.
 
-The summary counts the record's linked emails, meetings and eligible LinkedIn and WhatsApp conversations. Activity shown only through a relationship with `$account` does not count. A summary can include activity that some people viewing the record cannot open.
+- **Restore** an archived field by creating a resource with its exact `$key`. Match the stored `label`, `description` and `value_type`. Omit `description` if the field has none. Omit `formula` in all cases. The provider refuses changes to the definition.
+- **Import** an enabled field using `<object_type>/$key`, for example `project/$lastInteractionAt`.
+- **Archive** the field by destroying the resource. If a validation rule requires the field, remove that requirement first.
+
+For a custom object, use a workspace owner or admin API key with `custom_objects:read` and `config:read`. Restoring requires `config:update` and archiving requires `config:delete`. Lightfield already created the definition, so restoring it needs no `config:create`.
+
+#### Replacing a field
+
+Terraform can archive the original field before restoring its replacement. When an existing resource targets a known `SYSTEM` key, the provider requires known settings, an active and readable object type, and restore permission at plan time. This includes forced replacements with the same `SYSTEM` key. The provider also refuses to replace a `SYSTEM` field if the new key is unknown. A new resource can still restore a field in the same apply that creates its object type.
+
+When replacing an ordinary field with a `SYSTEM` field, use a literal key. If the key is unknown until apply, the provider cannot check the destination during planning. In that case, restore the new field in a separate resource and apply before removing the original.
+
+#### Supported SYSTEM fields
+
+The provider currently supports these fields on custom objects.
+
+| Key | Value type | Value |
+| --- | --- | --- |
+| `$interactionCount` | `NUMBER` | Number of linked emails, past meetings and eligible conversation segments in LinkedIn and WhatsApp direct messages. |
+| `$lastInteractionAt` | `DATETIME` | Latest email date, past meeting start or message time across those interactions. Empty if there are none. |
+| `$nextInteractionAt` | `DATETIME` | Start of the next linked meeting. Empty if none is scheduled. |
+
+Only activity linked to the record counts. Activity shown solely through a relationship with `$account` is excluded. The values can include activity that some viewers cannot open.
 
 ```terraform
 resource "lightfield_object_definition" "project" {
@@ -79,7 +101,9 @@ resource "lightfield_object_definition" "project" {
   label_plural   = "Projects"
 }
 
-# Match each field’s stored label and description.
+# Each key restores a SYSTEM field. Lightfield maintains its values.
+# Match the stored label, description and value_type. Omit formula and value_source.
+# Import an enabled field instead, for example with the ID project/$lastInteractionAt.
 resource "lightfield_attribute_definition" "project_last_interaction" {
   object_type = lightfield_object_definition.project.slug
   key         = "$lastInteractionAt"
@@ -102,23 +126,12 @@ resource "lightfield_attribute_definition" "project_interaction_count" {
 }
 ```
 
-- Set `label`, `description` and `value_type` to match the stored field. If they differ, the provider reports the stored values before restoring the field.
-- Omit `formula`.
-- These three keys work on custom objects only. Other keys starting with `$` still cannot be created.
-- Import a field that is already on with `<object_type>/$key`, for example `project/$lastInteractionAt`.
-
-### Replacing a field
-
-Terraform can archive the original field before enabling its replacement. For an existing summary field or a replacement with a known summary key, the provider checks the settings, object type and restore permission at plan time. This includes forced replacements. The settings must be known and the object type must be active and readable. A new resource can still enable a summary field in the same apply that creates its object type.
-
-When changing an ordinary field to a summary field, use a literal key. If the key is unknown until apply, the provider cannot check the destination during planning. In that case, enable the new field in a separate resource and apply before removing the original.
-
 <!-- schema generated by tfplugindocs -->
 ## Schema
 
 ### Required
 
-- `key` (String) Key of the field: up to 255 lowercase letters and digits separated by single hyphens, not starting with `$`, which marks built-in fields. Changing it archives this field and creates another. On a custom object, `$interactionCount`, `$lastInteractionAt` and `$nextInteractionAt` turn on that built-in summary field instead.
+- `key` (String) For a new field, use up to 255 lowercase letters and digits separated by single hyphens. Keys starting with `$` are reserved for built-in fields. Use the exact `$key` of a supported `SYSTEM` field to restore it. Changing the key replaces the resource and archives the original field.
 - `label` (String) Display name of the field, 1 to 255 characters, where a character outside the Basic Multilingual Plane, such as an emoji, counts as two.
 - `object_type` (String) `$account`, `$contact`, `$opportunity`, or the slug of a custom object.
 - `value_type` (String) Data type of the field. Can't be changed once the field exists. One of `ADDRESS`, `CHECKBOX`, `CURRENCY`, `DATE`, `DATETIME`, `EMAIL`, `FULL_NAME`, `MULTI_SELECT`, `NUMBER`, `SINGLE_SELECT`, `SOCIAL_HANDLE`, `TELEPHONE`, `TEXT`, `URL`.
@@ -128,15 +141,15 @@ When changing an ordinary field to a summary field, use a literal key. If the ke
 - `ai_fillable` (String) Whether AI fills this field automatically (`ON`), only suggests values (`SUGGEST`), or leaves it alone (`OFF`). A calculated field can't turn it on.
 - `ai_fillable_prompt` (String) Instructions AI follows when filling this field. Leave out for none; an empty string isn't accepted.
 - `description` (String) Description of the field. Leave out for none; an empty string isn't accepted.
-- `formula` (String) Formula of a calculated field. A field can't switch between calculated and entered once it exists. Reference another managed field as `{attr:${lightfield_attribute_definition.other.key}}` so it is created first.
-- `required` (Boolean) Whether a record must have a value in this field to be created or saved. Needs the validation rules entitlement, and can't be set on calculated fields. Leaving it out keeps what the field has; set false to make a required field optional.
+- `formula` (String) Formula of a calculated field. Omit it for `SYSTEM` fields. A field can't switch between calculated and entered once it exists. Reference another managed field as `{attr:${lightfield_attribute_definition.other.key}}` so it is created first.
+- `required` (Boolean) Whether a record must have a value in this field to be created or saved. Needs the validation rules entitlement, and can't be set on calculated fields. Omit it to keep the current setting. Set false to make an ordinary field optional. For `SYSTEM` fields, manage requirements through validation rules.
 - `type_configuration` (Attributes) Settings specific to the value type. Setting one the type doesn't support is an error. (see [below for nested schema](#nestedatt--type_configuration))
 
 ### Read-Only
 
 - `formula_rendered` (String) The formula as the API prints it back.
 - `id` (String) ID of the field.
-- `value_source` (String) Whether values are entered (`MANUAL`), calculated from `formula` (`COMPUTED`), or calculated by Lightfield (`SYSTEM`, the built-in summary fields).
+- `value_source` (String) How the field gets its values. Users enter `MANUAL` values, a `formula` calculates `COMPUTED` values, and Lightfield maintains read-only `SYSTEM` values. Terraform can only restore or archive a `SYSTEM` field.
 
 <a id="nestedatt--type_configuration"></a>
 ### Nested Schema for `type_configuration`

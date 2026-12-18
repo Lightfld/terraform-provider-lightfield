@@ -2,7 +2,7 @@
 
 ENHANCEMENTS:
 
-* resource/lightfield_attribute_definition: on a custom object, the keys `$interactionCount`, `$lastInteractionAt` and `$nextInteractionAt` turn on that built-in summary field, keeping what Lightfield stores for it. Destroying the resource turns the field off again.
+* resource/lightfield_attribute_definition: restore or archive read-only `SYSTEM` fields on custom objects. Lightfield maintains the values of the three supported fields (`$interactionCount`, `$lastInteractionAt` and `$nextInteractionAt`).
 
 ## 0.3.0 (December 17, 2026)
 

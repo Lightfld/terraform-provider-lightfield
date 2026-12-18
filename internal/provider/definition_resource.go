@@ -111,8 +111,8 @@ func (k definitionKind) createOnce(ctx context.Context, client *apiClient, objec
 			}
 		}
 	} else if k.section == attributeDefinitionKind.section && summaryFieldValueTypes[key] != "" {
-		// a summary field is only ever restored
-		return nil, fmt.Errorf("%s has no built-in %s %q to turn on", objectType, k.noun, key)
+		// Lightfield provisions SYSTEM fields before Terraform can restore them
+		return nil, fmt.Errorf("%s has no SYSTEM field %q to restore", objectType, key)
 	}
 	return k.write(ctx, client, objectType, key, definition)
 }
