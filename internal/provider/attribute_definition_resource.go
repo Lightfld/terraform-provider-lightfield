@@ -636,14 +636,14 @@ func (r *attributeDefinitionResource) Read(ctx context.Context, req resource.Rea
 
 func (r *attributeDefinitionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state attributeDefinitionModel
-	var unique types.Bool
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, uniquePath, &unique)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	body := r.writeBody(ctx, plan, false, &resp.Diagnostics)
+	var unique types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, uniquePath, &unique)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
