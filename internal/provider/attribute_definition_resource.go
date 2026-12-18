@@ -335,23 +335,6 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	// a new key or object type is a different field, with nothing to carry over
 	creating := req.State.Raw.IsNull() || !plan.ObjectType.Equal(state.ObjectType) || !plan.Key.Equal(state.Key)
 	summary := isSummaryField(plan.ObjectType, plan.Key)
-	// A new summary field can wait for its object type, but a replaced one can't: Terraform
-	// archives the summary field it replaces, or the field it turns into one, before the apply
-	// could check anything. Terraform also replaces a field whose key and object type are
-	// unchanged (`-replace`, `replace_triggered_by`) without telling the provider, so every plan
-	// of an existing summary field is checked as one.
-	existing := !req.State.Raw.IsNull()
-	replacingSummary := creating && existing && plan.Key.IsUnknown() && isSummaryField(state.ObjectType, state.Key)
-	if replacingSummary || (summary && existing && (r.client == nil || !req.Config.Raw.IsFullyKnown())) {
-		refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
-		return
-	}
-	// Archiving needs config:delete, but restoring the replacement needs config:update.
-	if summary && existing && len(r.client.scopes) > 0 && !slices.Contains(r.client.scopes, "config:update") {
-		resp.Diagnostics.AddError("Cannot verify the replacement field",
-			"The API key lacks config:update. Terraform could archive the current field and then fail to restore its replacement. Grant config:update before planning an existing summary field.")
-		return
-	}
 	if creating && !summary {
 		checkNewKey(&resp.Diagnostics, plan.Key, attributeDefinitionKind)
 	}
@@ -369,9 +352,7 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 	}
 
 	// destroy-and-recreate can't change these: the archived field is restored under the same key
-	if !summary {
-		refuseChange(&resp.Diagnostics, "value_type", plan.ValueType, state.ValueType, attributeDefinitionKind.noun)
-	}
+	refuseChange(&resp.Diagnostics, "value_type", plan.ValueType, state.ValueType, attributeDefinitionKind.noun)
 	if !plan.Formula.IsUnknown() && plan.Formula.IsNull() != state.Formula.IsNull() {
 		detail := "The existing field has entered values, so it can't take a formula. Remove formula, or use a different key to create a calculated field."
 		if !state.Formula.IsNull() {
@@ -391,15 +372,9 @@ func (r *attributeDefinitionResource) ModifyPlan(ctx context.Context, req resour
 
 }
 
-func refuseUnverifiedSummaryReplacement(diags *diag.Diagnostics) {
-	diags.AddError("Cannot verify the replacement field",
-		"Terraform could archive the current field before checking its replacement. Make sure the destination object exists and the field settings are known at plan time, or add the new field in a separate resource and apply before removing the original.")
-}
-
 // Nothing but `archived` is ever written to a summary field, so everything else a block sets
-// has to match what is stored. A new block is checked against the stored field it would turn
-// on. For a changed key that matters most: terraform archives the old field before turning on
-// the new one, so a refusal then would leave neither on.
+// has to match what is stored: a new block is checked against the stored field it would turn
+// on, and an existing one against its state.
 func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, state attributeDefinitionModel, creating bool) {
 	var config attributeDefinitionModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -415,9 +390,6 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		objectType, key := config.ObjectType.ValueString(), config.Key.ValueString()
 		definitions, err := getDefinitions(ctx, r.client, objectType)
 		if isNotFound(err) {
-			if !req.State.Raw.IsNull() {
-				refuseUnverifiedSummaryReplacement(&resp.Diagnostics)
-			}
 			return
 		}
 		if err != nil {
@@ -429,21 +401,10 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 			resp.Diagnostics.AddAttributeError(path.Root("key"), "Can't turn on this built-in field", err.Error())
 			return
 		}
-		// a new block's field may be held by a block this apply removes; a changed key's is archived first
-		if replacing := !req.State.Raw.IsNull(); replacing && field["archived"] != true {
-			resp.Diagnostics.AddAttributeError(path.Root("key"), "Built-in field is already on", fmt.Sprintf(
-				"%q on %s is already on. Changing key archives %q first, and turning on a field that is already on fails, which would leave %q off. "+
-					"Import %q into a block of its own, or remove the block that manages it and apply before changing this key.",
-				key, objectType, state.Key.ValueString(), state.Key.ValueString(), objectType+"/"+key))
-			return
-		}
 		if stored, err = summaryFieldModel(ctx, tfsdk.State{Schema: req.Plan.Schema}, config, field); err != nil {
 			resp.Diagnostics.AddError("Unable to map field definition response", err.Error())
 			return
 		}
-	}
-	if !req.State.Raw.IsNull() {
-		checkReplacementObjectType(ctx, r.client, config.ObjectType.ValueString(), &resp.Diagnostics)
 	}
 	for _, mismatch := range summaryFieldMismatches(config, stored) {
 		advice := "Set it to match."
@@ -453,30 +414,6 @@ func (r *attributeDefinitionResource) checkSummaryFieldPlan(ctx context.Context,
 		resp.Diagnostics.AddAttributeError(mismatch.at, "Doesn't match the built-in field", fmt.Sprintf(
 			"Lightfield keeps what it stores for %q: %s. %s", config.Key.ValueString(), mismatch, advice))
 	}
-}
-
-// Turning a field on again waits for its custom object type to be active, reading the type's
-// settings (see waitForObjectTypes). Terraform archives the existing field first, so what that
-// wait would refuse is refused here.
-func checkReplacementObjectType(ctx context.Context, client *apiClient, objectType string, diags *diag.Diagnostics) {
-	if !customObjectSlug.MatchString(objectType) {
-		return
-	}
-	definition, err := getObjectDefinition(ctx, client, objectType)
-	var problem string
-	switch {
-	case isNotFound(err):
-		problem = fmt.Sprintf("There is no custom object type %q.", objectType)
-	case err != nil:
-		problem = fmt.Sprintf("Unable to read the custom object type %q, which needs `config:read`: %s.", objectType, describeAPIError(err))
-	case definition.Archived:
-		problem = fmt.Sprintf("The custom object type %q is archived.", objectType)
-	default:
-		return
-	}
-	diags.AddAttributeError(path.Root("object_type"), "Cannot verify the replacement field", problem+
-		" A replaced field is archived before it is turned on again, and turning it on needs the object type active and readable, so this would leave the field off. "+
-		"Restore the object type, or grant the API key `config:read`, before planning this field.")
 }
 
 // nil when the stored definition is a summary field that can be turned on
