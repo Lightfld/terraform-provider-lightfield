@@ -110,6 +110,9 @@ func (k definitionKind) createOnce(ctx context.Context, client *apiClient, objec
 				return nil, err
 			}
 		}
+	} else if k.section == attributeDefinitionKind.section && summaryFieldValueTypes[key] != "" {
+		// Lightfield provisions SYSTEM fields before Terraform can restore them
+		return nil, fmt.Errorf("%s has no SYSTEM field %q to restore", objectType, key)
 	}
 	return k.write(ctx, client, objectType, key, definition)
 }
