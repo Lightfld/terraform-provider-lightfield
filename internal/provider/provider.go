@@ -163,6 +163,7 @@ func (p *lightfieldProvider) Resources(_ context.Context) []func() resource.Reso
 		newPipelineResource,
 		newValidationRuleResource,
 		newObjectPermissionsResource,
+		newConfigLockResource,
 	}
 }
 

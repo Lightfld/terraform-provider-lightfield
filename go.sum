@@ -6,6 +6,8 @@ github.com/Kunde21/markdownfmt/v3 v3.1.0 h1:KiZu9LKs+wFFBQKhrZJrFZwtLnCCWJahL+S+
 github.com/Kunde21/markdownfmt/v3 v3.1.0/go.mod h1:tPXN1RTyOzJwhfHoon9wUr4HGYmWgVxSQN6VBJDkrVc=
 github.com/Lightfld/lightfield-go v0.14.0 h1:ZF97cOvtAEqviEkxhKxAvKk2MzKgGSmllY53ocQ2xFc=
 github.com/Lightfld/lightfield-go v0.14.0/go.mod h1:TMTVlKQqjsuDIiw898mRHc7U5lcwhrflBDLmPm+/WH0=
+github.com/Lightfld/lightfield-go v0.15.0 h1:pFcZreM767WrmNK7pfKLH7L34ByJGeFeXC56e4r3d8Y=
+github.com/Lightfld/lightfield-go v0.15.0/go.mod h1:TMTVlKQqjsuDIiw898mRHc7U5lcwhrflBDLmPm+/WH0=
 github.com/Masterminds/goutils v1.1.1 h1:5nUrii3FMTL5diU80unEVvNevw1nH4+ZV4DSLVJLSYI=
 github.com/Masterminds/goutils v1.1.1/go.mod h1:8cTjp+g8YejhMuvIA5y2vz3BpJxksy863GQaJW2MFNU=
 github.com/Masterminds/semver/v3 v3.2.0 h1:3MEsd0SM6jqZojhjLWWeBY+Kcjy9i6MQAeY7YgDP83g=

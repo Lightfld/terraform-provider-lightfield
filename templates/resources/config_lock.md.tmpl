@@ -1,0 +1,73 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires workspace policies to be available to the workspace (the endpoint answers 404 until they are), and an API key acting as a workspace owner or admin with `config:read` and `config:update`.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_config_lock/resource.tf" }}
+
+## Behavior
+
+### What it manages
+
+- The workspace config lock (workspace policies) sets who may change workspace configuration, for each access: the app (`ui`), Lightfield agents, automations and outside AI tools over MCP (`agent`, with exceptions by `channels`), and API keys (`api`). Each access is `ALLOWED` down to a minimum role (`OWNER`, or `ADMIN` for owners and admins) or `BLOCKED`.
+- This resource manages one area's override: `dataModel` (object types, fields, relationships, pipelines and validation rules) or `automations`. It never changes the workspace-wide access or another area. An access left out follows the workspace-wide access, which by default allows owners and admins everywhere.
+- Every apply sends the area's whole override, and the API replaces it whole: an access or agent channel set in the app and left out of the configuration is removed. Declare at most one resource per area.
+- Creating the resource replaces the area's existing override. The plan warns when there is one, and shows it. To adopt it instead, import the area (see [Import](#import)).
+- When the override is removed in the app or over the API, the next plan creates it again.
+
+### Rules the API enforces
+
+The plan checks these before the API refuses them:
+
+- An `ALLOWED` access needs its own `role`: without one it would admit every member. `MEMBER` is never accepted, since nothing may open past owners and admins.
+- A `BLOCKED` access takes no `role`.
+- In `agent` and each channel, `status` can be left out to follow the access above it; a `role` alone then only narrows that access's limit.
+
+### Locking yourself out
+
+- `ui = { status = "BLOCKED" }` refuses every member in the app, owners included. An owner can still change the lock itself in the app, or over the API.
+- With `api` `BLOCKED`, or limited to a role the key's member doesn't have, the API refuses this provider's changes to the area, such as `lightfield_attribute_definition` for `dataModel`. The plan warns when `api` is `BLOCKED`. The lock itself stays editable.
+- A workspace API key uses its creator's current role, capped at creation. A key created before the cap can't pass a role limit, so it can't change an area whose `api` access has a `role`; create a new key.
+
+### Destroying
+
+Destroying the resource, or changing `area`, removes the area's override, so who may change it follows the workspace-wide access again. The plan warns before it. To stop managing the lock and leave it as it is, delete the resource block and add a `removed` block, or run `terraform state rm lightfield_config_lock.data_model`:
+
+```terraform
+removed {
+  from = lightfield_config_lock.data_model
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import an area's lock by the area: `dataModel` or `automations`. An area without an override can't be imported; create the resource instead.
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}

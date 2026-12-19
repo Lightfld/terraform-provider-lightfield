@@ -1,3 +1,13 @@
+## 0.4.0 (Unreleased)
+
+FEATURES:
+
+* **New Resource:** `lightfield_config_lock`, who may change an area of workspace configuration (`dataModel` or `automations`) in the app, through agents and over the API, from the workspace config lock.
+
+ENHANCEMENTS:
+
+* Upgrade the Lightfield Go SDK to v0.15.0.
+
 ## 0.3.1 (December 18, 2026)
 
 ENHANCEMENTS:
