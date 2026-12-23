@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -22,15 +21,9 @@ import (
 // TODO: Use typed SDK methods once the workspace settings endpoints are published in OpenAPI.
 
 const (
-	workspaceSettingsPath             = "v1/workspace/settings"
-	workspaceSettingsID               = "workspace"
-	workspaceSettingsManagedFieldsKey = "managed_fields"
+	workspaceSettingsPath = "v1/workspace/settings"
+	workspaceSettingsID   = "workspace"
 )
-
-type workspaceSettingsManagedFields struct {
-	Accounts      bool `json:"accounts"`
-	Opportunities bool `json:"opportunities"`
-}
 
 var (
 	_ resource.ResourceWithConfigure   = (*workspaceSettingsResource)(nil)
@@ -387,23 +380,6 @@ func (r *workspaceSettingsResource) setState(ctx context.Context, state *tfsdk.S
 	setIDIdentity(ctx, identity, workspaceSettingsID, diags)
 }
 
-func saveManagedFields(ctx context.Context, private interface {
-	SetKey(context.Context, string, []byte) diag.Diagnostics
-}, cfgAccounts, cfgOpportunities types.Bool, diags *diag.Diagnostics) {
-	if private == nil {
-		return
-	}
-	raw, err := json.Marshal(workspaceSettingsManagedFields{
-		Accounts:      !cfgAccounts.IsNull(),
-		Opportunities: !cfgOpportunities.IsNull(),
-	})
-	if err != nil {
-		diags.AddError("Unable to record managed workspace settings fields", err.Error())
-		return
-	}
-	diags.Append(private.SetKey(ctx, workspaceSettingsManagedFieldsKey, raw)...)
-}
-
 func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var planModel, configModel workspaceSettingsResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &planModel)...)
@@ -434,7 +410,6 @@ func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.Cre
 		resp.Diagnostics.AddError("Unable to update workspace settings", describeAPIError(err).Error())
 		return
 	}
-	saveManagedFields(ctx, resp.Private, cfgAccounts, cfgOpportunities, &resp.Diagnostics)
 	r.setState(ctx, &resp.State, resp.Identity, settings, &resp.Diagnostics)
 }
 
@@ -507,7 +482,6 @@ func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.Upd
 			return
 		}
 	}
-	saveManagedFields(ctx, resp.Private, cfgAccounts, cfgOpportunities, &resp.Diagnostics)
 	r.setState(ctx, &resp.State, resp.Identity, settings, &resp.Diagnostics)
 }
 
@@ -520,36 +494,7 @@ func (r *workspaceSettingsResource) Read(ctx context.Context, _ resource.ReadReq
 	r.setState(ctx, &resp.State, resp.Identity, settings, &resp.Diagnostics)
 }
 
-func (r *workspaceSettingsResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	if req.Private != nil {
-		raw, diags := req.Private.GetKey(ctx, workspaceSettingsManagedFieldsKey)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		if len(raw) > 0 {
-			var managed workspaceSettingsManagedFields
-			if err := json.Unmarshal(raw, &managed); err == nil {
-				if !managed.Accounts && !managed.Opportunities {
-					return
-				}
-				if managed.Accounts != managed.Opportunities {
-					show := false
-					var objects workspaceSettingsObjectsPayload
-					if managed.Accounts {
-						objects.Accounts = &workspaceObjectVisibilityPayload{Hidden: &show}
-					}
-					if managed.Opportunities {
-						objects.Opportunities = &workspaceObjectVisibilityPayload{Hidden: &show}
-					}
-					if _, err := updateWorkspaceSettings(ctx, r.client, workspaceSettingsUpdatePayload{Objects: &objects}); err != nil {
-						resp.Diagnostics.AddError("Unable to reset managed workspace settings", describeAPIError(err).Error())
-					}
-					return
-				}
-			}
-		}
-	}
+func (r *workspaceSettingsResource) Delete(ctx context.Context, _ resource.DeleteRequest, resp *resource.DeleteResponse) {
 	if err := resetWorkspaceSettings(ctx, r.client); err != nil {
 		resp.Diagnostics.AddError("Unable to reset workspace settings", describeAPIError(err).Error())
 	}
