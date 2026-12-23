@@ -373,6 +373,27 @@ func TestWorkspaceSettingsSurfacesConfigLockError(t *testing.T) {
 	})
 }
 
+func TestWorkspaceSettingsRejectsInitialCreateHidingOnlyAccountsWhenOpportunitiesShown(t *testing.T) {
+	f := newFakeWorkspaceSettingsAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				PlanOnly: true,
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = true
+    }
+  }
+`),
+				ExpectError: regexp.MustCompile(`Accounts cannot be hidden while Opportunities are shown`),
+			},
+		},
+	})
+}
+
 func TestWorkspaceSettingsRespectsIgnoreChanges(t *testing.T) {
 	f := newFakeWorkspaceSettingsAPI(t)
 

@@ -271,16 +271,30 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 
 	if r.client != nil && creating {
 		current, err := getWorkspaceSettings(ctx, r.client)
-		if err == nil && (current.Objects.Accounts.Hidden || current.Objects.Opportunities.Hidden) {
-			accountsDiffers := !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() != current.Objects.Accounts.Hidden
-			opportunitiesDiffers := !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() && opportunitiesHidden.ValueBool() != current.Objects.Opportunities.Hidden
-			if accountsDiffers || opportunitiesDiffers {
-				resp.Diagnostics.AddWarning(
-					"Workspace already has non-default visibility settings",
-					fmt.Sprintf("The workspace currently has: %s.\n\n", current.describe())+
-						"To adopt the existing settings instead, import the resource before applying, with `terraform import <address> workspace` or an `import` block; "+
-						"`terraform query` lists the workspace settings.",
-				)
+		if err == nil {
+			effectiveAccounts := accountsHidden
+			if effectiveAccounts.IsNull() || effectiveAccounts.IsUnknown() {
+				effectiveAccounts = types.BoolValue(current.Objects.Accounts.Hidden)
+			}
+			effectiveOpportunities := opportunitiesHidden
+			if effectiveOpportunities.IsNull() || effectiveOpportunities.IsUnknown() {
+				effectiveOpportunities = types.BoolValue(current.Objects.Opportunities.Hidden)
+			}
+			checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			if current.Objects.Accounts.Hidden || current.Objects.Opportunities.Hidden {
+				accountsDiffers := !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() != current.Objects.Accounts.Hidden
+				opportunitiesDiffers := !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() && opportunitiesHidden.ValueBool() != current.Objects.Opportunities.Hidden
+				if accountsDiffers || opportunitiesDiffers {
+					resp.Diagnostics.AddWarning(
+						"Workspace already has non-default visibility settings",
+						fmt.Sprintf("The workspace currently has: %s.\n\n", current.describe())+
+							"To adopt the existing settings instead, import the resource before applying, with `terraform import <address> workspace` or an `import` block; "+
+							"`terraform query` lists the workspace settings.",
+					)
+				}
 			}
 		}
 	}
