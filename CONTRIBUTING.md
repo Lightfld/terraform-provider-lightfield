@@ -81,6 +81,7 @@ Terraform compares what the user wrote with what the API returns, on every run. 
 3. Every union has a discriminator field.
 4. Document which fields can't change after creation. Terraform handles those by deleting and recreating, which destroys data for things like attributes.
 5. Deleted things return 404.
+6. Separate persisted settings from derived/effective state (e.g. feature-flag fallbacks). Terraform state must track persisted fields so `import` does not silently treat a flag fallback as managed state, and `DELETE` on singleton settings should reset persisted overrides cleanly even while a legacy flag is active.
 
 ## Releasing
 

@@ -11,6 +11,7 @@ The Lightfield provider manages the configuration of a Lightfield workspace as c
 - the data model: custom object types ([`lightfield_object_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/object_definition)), fields ([`lightfield_attribute_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/attribute_definition)), relationships ([`lightfield_relationship_definition`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/relationship_definition)) and relationship groups ([`lightfield_relationship_group`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/relationship_group))
 - record rules and processes: validation rules ([`lightfield_validation_rule`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/validation_rule)) and pipelines with their stages ([`lightfield_pipeline`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/pipeline))
 - access: member groups ([`lightfield_member_group`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/member_group)) and object permissions ([`lightfield_object_permissions`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/object_permissions))
+- workspace settings: built-in object visibility ([`lightfield_workspace_settings`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/workspace_settings))
 - automations ([`lightfield_automation`](https://registry.terraform.io/providers/lightfld/lightfield/latest/docs/resources/automation))
 
 Data sources look up members, member groups and custom object types. List resources let `terraform query` find configuration that already exists in the workspace so it can be imported.
@@ -43,6 +44,7 @@ What each resource needs from the API key. "Object read scope" means the read sc
 | `lightfield_pipeline` | Object read scope, `config:create`, `config:update`, `config:delete` | Workspace owner or admin; multiple-pipelines entitlement to create or delete a pipeline |
 | `lightfield_member_group` | `config:read`, `config:create`, `config:update`, `config:delete` | Workspace owner or admin; RBAC entitlement; editable permission configuration |
 | `lightfield_object_permissions` | `config:read`, `config:update` | Workspace owner or admin; RBAC entitlement; editable permission configuration |
+| `lightfield_workspace_settings` | `config:read`, `config:update` | Workspace owner or admin; editable data model configuration |
 | `lightfield_automation` | `automations:read`, `automations:create`, `automations:update`, `automations:delete`, plus every API scope a step grants | Workspace owner or admin; automations entitlement |
 | `lightfield_member` data source | `members:read` | |
 
@@ -79,6 +81,7 @@ Most Lightfield configuration is archived rather than deleted, and creating it a
 | `lightfield_relationship_group` | Archives the group and every relationship in it |
 | `lightfield_member_group` | Archives the group, suspending its grants |
 | `lightfield_object_permissions` | Resets the type to its default permissions |
+| `lightfield_workspace_settings` | Resets built-in Accounts and Opportunities to shown |
 | `lightfield_validation_rule` | Deletes the rule |
 | `lightfield_automation` | Deletes the automation |
 | `lightfield_pipeline` | **Deletes the pipeline permanently** and clears its stages from records; refused while records hold them unless `force_destroy` is set |

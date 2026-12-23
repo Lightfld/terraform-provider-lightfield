@@ -1,0 +1,61 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+Requires a workspace whose data model configuration can be edited, and an API key acting as a workspace owner or admin with `config:read` and `config:update`.
+
+## Example Usage
+
+{{ tffile "examples/resources/lightfield_workspace_settings/resource.tf" }}
+
+## Behavior
+
+### Object visibility
+
+- `objects.opportunities.hidden` can be set to `true` while `objects.accounts.hidden` is `false`, or both can be set to `true`.
+- Setting `objects.accounts.hidden = true` while `objects.opportunities.hidden = false` is rejected because every opportunity requires an account.
+- Hidden object types are not readable or writable in the app, API, or agent tools.
+- Omitted fields keep their current value in the workspace.
+- Declare at most one `lightfield_workspace_settings` resource per workspace.
+
+### Destroying
+
+Destroying the resource clears the persisted built-in Accounts and Opportunities visibility overrides (resetting them to shown unless the legacy `hide-accounts-and-opportunities` feature flag is still enabled on the workspace). The plan warns before a reset.
+
+To stop managing workspace settings and leave them as they are, delete the resource block and add a `removed` block (Terraform 1.7 and later), or run `terraform state rm lightfield_workspace_settings.this`:
+
+```terraform
+removed {
+  from = lightfield_workspace_settings.this
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import the workspace's settings with the ID `workspace`.
+
+In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `identity` attribute, for example:
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
+
+In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used with the `id` attribute, for example:
+
+{{ tffile .ImportIDConfigFile }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
+
+{{ codefile "shell" .ImportFile }}
