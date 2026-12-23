@@ -130,9 +130,12 @@ type workspaceObjectVisibilityModel struct {
 }
 
 func extractVisibilityFlags(ctx context.Context, model workspaceSettingsResourceModel, diags *diag.Diagnostics) (accountsHidden, opportunitiesHidden types.Bool) {
+	if model.Objects.IsUnknown() {
+		return types.BoolUnknown(), types.BoolUnknown()
+	}
 	accountsHidden = types.BoolNull()
 	opportunitiesHidden = types.BoolNull()
-	if model.Objects.IsNull() || model.Objects.IsUnknown() {
+	if model.Objects.IsNull() {
 		return accountsHidden, opportunitiesHidden
 	}
 	var objects workspaceSettingsObjectsModel
@@ -140,12 +143,18 @@ func extractVisibilityFlags(ctx context.Context, model workspaceSettingsResource
 	if diags.HasError() {
 		return accountsHidden, opportunitiesHidden
 	}
-	if !objects.Accounts.IsNull() && !objects.Accounts.IsUnknown() {
+	switch {
+	case objects.Accounts.IsUnknown():
+		accountsHidden = types.BoolUnknown()
+	case !objects.Accounts.IsNull():
 		var accounts workspaceObjectVisibilityModel
 		diags.Append(objects.Accounts.As(ctx, &accounts, basetypes.ObjectAsOptions{})...)
 		accountsHidden = accounts.Hidden
 	}
-	if !objects.Opportunities.IsNull() && !objects.Opportunities.IsUnknown() {
+	switch {
+	case objects.Opportunities.IsUnknown():
+		opportunitiesHidden = types.BoolUnknown()
+	case !objects.Opportunities.IsNull():
 		var opportunities workspaceObjectVisibilityModel
 		diags.Append(objects.Opportunities.As(ctx, &opportunities, basetypes.ObjectAsOptions{})...)
 		opportunitiesHidden = opportunities.Hidden
@@ -258,12 +267,14 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 		return
 	}
 
-	var planned workspaceSettingsResourceModel
+	var planned, config workspaceSettingsResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &planned)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, planned, &resp.Diagnostics)
+	cfgAccounts, cfgOpportunities := extractVisibilityFlags(ctx, config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -272,12 +283,14 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 	if r.client != nil && creating {
 		current, err := getWorkspaceSettings(ctx, r.client)
 		if err == nil {
+			// Only substitute the live value when the attribute is omitted from config;
+			// a configured value that is unknown until apply must not be treated as unchanged.
 			effectiveAccounts := accountsHidden
-			if effectiveAccounts.IsNull() || effectiveAccounts.IsUnknown() {
+			if cfgAccounts.IsNull() {
 				effectiveAccounts = types.BoolValue(current.Objects.Accounts.Hidden)
 			}
 			effectiveOpportunities := opportunitiesHidden
-			if effectiveOpportunities.IsNull() || effectiveOpportunities.IsUnknown() {
+			if cfgOpportunities.IsNull() {
 				effectiveOpportunities = types.BoolValue(current.Objects.Opportunities.Hidden)
 			}
 			checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
