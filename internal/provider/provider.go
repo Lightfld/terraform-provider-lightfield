@@ -163,6 +163,7 @@ func (p *lightfieldProvider) Resources(_ context.Context) []func() resource.Reso
 		newPipelineResource,
 		newValidationRuleResource,
 		newObjectPermissionsResource,
+		newWorkspaceSettingsResource,
 	}
 }
 
@@ -177,6 +178,7 @@ func (p *lightfieldProvider) ListResources(_ context.Context) []func() list.List
 		newPipelineListResource,
 		newValidationRuleListResource,
 		newObjectPermissionsListResource,
+		newWorkspaceSettingsListResource,
 	}
 }
 

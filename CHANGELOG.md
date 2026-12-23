@@ -1,3 +1,10 @@
+## (Unreleased)
+
+FEATURES:
+
+* **New Resource:** `lightfield_workspace_settings`, to configure workspace-level visibility of built-in Accounts and Opportunities independently.
+* **New List Resource:** `lightfield_workspace_settings`, so `terraform query` finds the workspace settings and can write their `import` block.
+
 ## 0.3.1 (December 18, 2026)
 
 ENHANCEMENTS:

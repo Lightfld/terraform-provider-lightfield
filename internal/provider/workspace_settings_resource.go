@@ -1,0 +1,382 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+)
+
+// TODO: Use typed SDK methods once the workspace settings endpoints are published in OpenAPI.
+
+const (
+	workspaceSettingsPath = "v1/workspace/settings"
+	workspaceSettingsID   = "workspace"
+)
+
+var (
+	_ resource.ResourceWithConfigure      = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithImportState    = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithIdentity       = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*workspaceSettingsResource)(nil)
+)
+
+var (
+	workspaceObjectVisibilityAttrTypes = map[string]attr.Type{
+		"hidden": types.BoolType,
+	}
+	workspaceSettingsObjectsAttrTypes = map[string]attr.Type{
+		"accounts":      types.ObjectType{AttrTypes: workspaceObjectVisibilityAttrTypes},
+		"opportunities": types.ObjectType{AttrTypes: workspaceObjectVisibilityAttrTypes},
+	}
+)
+
+type workspaceObjectVisibilityPayload struct {
+	Hidden *bool `json:"hidden,omitempty"`
+}
+
+type workspaceSettingsObjectsPayload struct {
+	Accounts      *workspaceObjectVisibilityPayload `json:"accounts,omitempty"`
+	Opportunities *workspaceObjectVisibilityPayload `json:"opportunities,omitempty"`
+}
+
+type workspaceSettingsUpdatePayload struct {
+	Objects *workspaceSettingsObjectsPayload `json:"objects,omitempty"`
+}
+
+type workspaceObjectVisibilityResponse struct {
+	Hidden bool `json:"hidden"`
+}
+
+type workspaceSettingsObjectsResponse struct {
+	Accounts      workspaceObjectVisibilityResponse `json:"accounts"`
+	Opportunities workspaceObjectVisibilityResponse `json:"opportunities"`
+}
+
+type workspaceSettingsResponse struct {
+	Objects workspaceSettingsObjectsResponse `json:"objects"`
+}
+
+func (r workspaceSettingsResponse) model(diags *diag.Diagnostics) workspaceSettingsResourceModel {
+	accounts, d := types.ObjectValue(workspaceObjectVisibilityAttrTypes, map[string]attr.Value{
+		"hidden": types.BoolValue(r.Objects.Accounts.Hidden),
+	})
+	diags.Append(d...)
+	opportunities, d := types.ObjectValue(workspaceObjectVisibilityAttrTypes, map[string]attr.Value{
+		"hidden": types.BoolValue(r.Objects.Opportunities.Hidden),
+	})
+	diags.Append(d...)
+	objects, d := types.ObjectValue(workspaceSettingsObjectsAttrTypes, map[string]attr.Value{
+		"accounts":      accounts,
+		"opportunities": opportunities,
+	})
+	diags.Append(d...)
+	return workspaceSettingsResourceModel{
+		ID:      types.StringValue(workspaceSettingsID),
+		Objects: objects,
+	}
+}
+
+func (r workspaceSettingsResponse) describe() string {
+	state := func(hidden bool) string {
+		if hidden {
+			return "hidden"
+		}
+		return "shown"
+	}
+	return fmt.Sprintf("accounts %s, opportunities %s", state(r.Objects.Accounts.Hidden), state(r.Objects.Opportunities.Hidden))
+}
+
+func getWorkspaceSettings(ctx context.Context, client *apiClient) (workspaceSettingsResponse, error) {
+	var settings workspaceSettingsResponse
+	err := client.Get(ctx, workspaceSettingsPath, nil, &settings)
+	return settings, err
+}
+
+func updateWorkspaceSettings(ctx context.Context, client *apiClient, body workspaceSettingsUpdatePayload) (workspaceSettingsResponse, error) {
+	var settings workspaceSettingsResponse
+	err := client.Post(ctx, workspaceSettingsPath, body, &settings)
+	return settings, err
+}
+
+type workspaceSettingsResource struct {
+	client *apiClient
+}
+
+type workspaceSettingsResourceModel struct {
+	ID      types.String `tfsdk:"id"`
+	Objects types.Object `tfsdk:"objects"`
+}
+
+type workspaceSettingsObjectsModel struct {
+	Accounts      types.Object `tfsdk:"accounts"`
+	Opportunities types.Object `tfsdk:"opportunities"`
+}
+
+type workspaceObjectVisibilityModel struct {
+	Hidden types.Bool `tfsdk:"hidden"`
+}
+
+func extractVisibilityFlags(ctx context.Context, model workspaceSettingsResourceModel, diags *diag.Diagnostics) (accountsHidden, opportunitiesHidden types.Bool) {
+	accountsHidden = types.BoolNull()
+	opportunitiesHidden = types.BoolNull()
+	if model.Objects.IsNull() || model.Objects.IsUnknown() {
+		return accountsHidden, opportunitiesHidden
+	}
+	var objects workspaceSettingsObjectsModel
+	diags.Append(model.Objects.As(ctx, &objects, basetypes.ObjectAsOptions{})...)
+	if diags.HasError() {
+		return accountsHidden, opportunitiesHidden
+	}
+	if !objects.Accounts.IsNull() && !objects.Accounts.IsUnknown() {
+		var accounts workspaceObjectVisibilityModel
+		diags.Append(objects.Accounts.As(ctx, &accounts, basetypes.ObjectAsOptions{})...)
+		accountsHidden = accounts.Hidden
+	}
+	if !objects.Opportunities.IsNull() && !objects.Opportunities.IsUnknown() {
+		var opportunities workspaceObjectVisibilityModel
+		diags.Append(objects.Opportunities.As(ctx, &opportunities, basetypes.ObjectAsOptions{})...)
+		opportunitiesHidden = opportunities.Hidden
+	}
+	return accountsHidden, opportunitiesHidden
+}
+
+func buildUpdatePayload(ctx context.Context, model workspaceSettingsResourceModel, diags *diag.Diagnostics) workspaceSettingsUpdatePayload {
+	var payload workspaceSettingsUpdatePayload
+	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, model, diags)
+	if diags.HasError() {
+		return payload
+	}
+	var objects workspaceSettingsObjectsPayload
+	if !accountsHidden.IsNull() && !accountsHidden.IsUnknown() {
+		hidden := accountsHidden.ValueBool()
+		objects.Accounts = &workspaceObjectVisibilityPayload{Hidden: &hidden}
+	}
+	if !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() {
+		hidden := opportunitiesHidden.ValueBool()
+		objects.Opportunities = &workspaceObjectVisibilityPayload{Hidden: &hidden}
+	}
+	if objects.Accounts != nil || objects.Opportunities != nil {
+		payload.Objects = &objects
+	}
+	return payload
+}
+
+func newWorkspaceSettingsResource() resource.Resource {
+	return &workspaceSettingsResource{}
+}
+
+func (r *workspaceSettingsResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_workspace_settings"
+}
+
+func (r *workspaceSettingsResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = clientFromProviderData(req.ProviderData, &resp.Diagnostics)
+}
+
+func (r *workspaceSettingsResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+	resp.IdentitySchema = idIdentitySchema
+}
+
+func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Workspace-level configuration settings, including visibility of built-in CRM object types (`accounts` and `opportunities`). " +
+			"Requires an owner or admin API key with `config:read` and `config:update`, and respects the workspace `dataModel` config lock. " +
+			"Omitted fields preserve their current value in the workspace. Declare at most one resource per workspace. " +
+			"Destroying it resets built-in Accounts and Opportunities to shown.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Computed:      true,
+				Description:   "Always `workspace`.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"objects": schema.SingleNestedAttribute{
+				Optional:      true,
+				Computed:      true,
+				Description:   "Visibility settings for built-in CRM object types in this workspace. Omitted object types keep their current value.",
+				PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+				Attributes: map[string]schema.Attribute{
+					"accounts": schema.SingleNestedAttribute{
+						Optional:      true,
+						Computed:      true,
+						Description:   "Visibility settings for built-in Accounts. Accounts cannot be hidden while Opportunities are shown.",
+						PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+						Attributes: map[string]schema.Attribute{
+							"hidden": schema.BoolAttribute{
+								Optional:      true,
+								Computed:      true,
+								Description:   "Whether built-in Accounts are hidden across the workspace (app, API, and agent tools).",
+								PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+							},
+						},
+					},
+					"opportunities": schema.SingleNestedAttribute{
+						Optional:      true,
+						Computed:      true,
+						Description:   "Visibility settings for built-in Opportunities. Opportunities can be hidden independently while Accounts remain shown.",
+						PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+						Attributes: map[string]schema.Attribute{
+							"hidden": schema.BoolAttribute{
+								Optional:      true,
+								Computed:      true,
+								Description:   "Whether built-in Opportunities are hidden across the workspace (app, API, and agent tools).",
+								PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func checkVisibilityDependency(accountsHidden, opportunitiesHidden types.Bool, diags *diag.Diagnostics) {
+	if accountsHidden.IsNull() || accountsHidden.IsUnknown() || opportunitiesHidden.IsNull() || opportunitiesHidden.IsUnknown() {
+		return
+	}
+	if accountsHidden.ValueBool() && !opportunitiesHidden.ValueBool() {
+		diags.AddAttributeError(
+			path.Root("objects").AtName("accounts").AtName("hidden"),
+			"Invalid object visibility",
+			"Accounts cannot be hidden while Opportunities are shown because every opportunity requires an account. Hide Opportunities as well, or keep Accounts shown.",
+		)
+	}
+}
+
+func (r *workspaceSettingsResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config workspaceSettingsResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	checkVisibilityDependency(accountsHidden, opportunitiesHidden, &resp.Diagnostics)
+}
+
+func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	destroying, creating := req.Plan.Raw.IsNull(), req.State.Raw.IsNull()
+	if !creating && destroying {
+		resp.Diagnostics.AddWarning(
+			"Workspace settings will be reset to defaults",
+			"Built-in Accounts and Opportunities will be shown. "+
+				"To stop managing workspace settings and keep them as they are, use a `removed` block with `destroy = false` instead, or `terraform state rm`.",
+		)
+		return
+	}
+
+	var planned workspaceSettingsResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &planned)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, planned, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	checkVisibilityDependency(accountsHidden, opportunitiesHidden, &resp.Diagnostics)
+
+	if r.client != nil && creating {
+		current, err := getWorkspaceSettings(ctx, r.client)
+		if err == nil && (current.Objects.Accounts.Hidden || current.Objects.Opportunities.Hidden) {
+			accountsDiffers := !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() != current.Objects.Accounts.Hidden
+			opportunitiesDiffers := !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() && opportunitiesHidden.ValueBool() != current.Objects.Opportunities.Hidden
+			if accountsDiffers || opportunitiesDiffers {
+				resp.Diagnostics.AddWarning(
+					"Workspace already has non-default visibility settings",
+					fmt.Sprintf("The workspace currently has: %s.\n\n", current.describe())+
+						"To adopt the existing settings instead, import the resource before applying, with `terraform import <address> workspace` or an `import` block; "+
+						"`terraform query` lists the workspace settings.",
+				)
+			}
+		}
+	}
+}
+
+func (r *workspaceSettingsResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, settings workspaceSettingsResponse, diags *diag.Diagnostics) {
+	model := settings.model(diags)
+	if diags.HasError() {
+		return
+	}
+	diags.Append(state.Set(ctx, model)...)
+	setIDIdentity(ctx, identity, workspaceSettingsID, diags)
+}
+
+func (r *workspaceSettingsResource) write(ctx context.Context, config tfsdk.Config, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+	var model workspaceSettingsResourceModel
+	diags.Append(config.Get(ctx, &model)...)
+	if diags.HasError() {
+		return
+	}
+	payload := buildUpdatePayload(ctx, model, diags)
+	if diags.HasError() {
+		return
+	}
+	settings, err := updateWorkspaceSettings(ctx, r.client, payload)
+	if err != nil {
+		diags.AddError("Unable to update workspace settings", describeAPIError(err).Error())
+		return
+	}
+	r.setState(ctx, state, identity, settings, diags)
+}
+
+func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	r.write(ctx, req.Config, &resp.State, resp.Identity, &resp.Diagnostics)
+}
+
+func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	r.write(ctx, req.Config, &resp.State, resp.Identity, &resp.Diagnostics)
+}
+
+func (r *workspaceSettingsResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+	settings, err := getWorkspaceSettings(ctx, r.client)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read workspace settings", describeAPIError(err).Error())
+		return
+	}
+	r.setState(ctx, &resp.State, resp.Identity, settings, &resp.Diagnostics)
+}
+
+func (r *workspaceSettingsResource) Delete(ctx context.Context, _ resource.DeleteRequest, resp *resource.DeleteResponse) {
+	shown := false
+	defaults := workspaceSettingsUpdatePayload{
+		Objects: &workspaceSettingsObjectsPayload{
+			Accounts:      &workspaceObjectVisibilityPayload{Hidden: &shown},
+			Opportunities: &workspaceObjectVisibilityPayload{Hidden: &shown},
+		},
+	}
+	if _, err := updateWorkspaceSettings(ctx, r.client, defaults); err != nil {
+		resp.Diagnostics.AddError("Unable to reset workspace settings", describeAPIError(err).Error())
+	}
+}
+
+func (r *workspaceSettingsResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	id := importedID(ctx, req, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if id != workspaceSettingsID {
+		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("Expected %q, got %q.", workspaceSettingsID, id))
+		return
+	}
+	if _, err := getWorkspaceSettings(ctx, r.client); err != nil {
+		resp.Diagnostics.AddError("Unable to import workspace settings", describeAPIError(err).Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), types.StringValue(workspaceSettingsID))...)
+	setIDIdentity(ctx, resp.Identity, workspaceSettingsID, &resp.Diagnostics)
+}

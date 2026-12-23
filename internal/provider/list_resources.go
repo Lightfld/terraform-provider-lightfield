@@ -334,3 +334,48 @@ func (l *objectPermissionsListResource) List(ctx context.Context, req list.ListR
 		}
 	}
 }
+
+// Backs `terraform query` for the workspace's settings.
+type workspaceSettingsListResource struct {
+	client *apiClient
+}
+
+var _ list.ListResourceWithConfigure = (*workspaceSettingsListResource)(nil)
+
+func newWorkspaceSettingsListResource() list.ListResource {
+	return &workspaceSettingsListResource{}
+}
+
+func (l *workspaceSettingsListResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_workspace_settings"
+}
+
+func (l *workspaceSettingsListResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	l.client = clientFromProviderData(req.ProviderData, &resp.Diagnostics)
+}
+
+func (l *workspaceSettingsListResource) ListResourceConfigSchema(_ context.Context, _ list.ListResourceSchemaRequest, resp *list.ListResourceSchemaResponse) {
+	resp.Schema = listschema.Schema{
+		Description: "Lists the workspace's settings so they can be imported.",
+	}
+}
+
+func (l *workspaceSettingsListResource) List(ctx context.Context, req list.ListRequest, stream *list.ListResultsStream) {
+	stream.Results = func(push func(list.ListResult) bool) {
+		settings, err := getWorkspaceSettings(ctx, l.client)
+		if err != nil {
+			push(listFailure("Unable to read workspace settings", describeAPIError(err)))
+			return
+		}
+		result := req.NewListResult(ctx)
+		result.DisplayName = workspaceSettingsID + " (" + settings.describe() + ")"
+		setIDIdentity(ctx, result.Identity, workspaceSettingsID, &result.Diagnostics)
+		if req.IncludeResource {
+			model := settings.model(&result.Diagnostics)
+			if !result.Diagnostics.HasError() {
+				result.Diagnostics.Append(result.Resource.Set(ctx, model)...)
+			}
+		}
+		push(result)
+	}
+}
