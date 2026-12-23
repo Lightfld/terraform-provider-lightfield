@@ -153,27 +153,6 @@ func extractVisibilityFlags(ctx context.Context, model workspaceSettingsResource
 	return accountsHidden, opportunitiesHidden
 }
 
-func buildUpdatePayload(ctx context.Context, model workspaceSettingsResourceModel, diags *diag.Diagnostics) workspaceSettingsUpdatePayload {
-	var payload workspaceSettingsUpdatePayload
-	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, model, diags)
-	if diags.HasError() {
-		return payload
-	}
-	var objects workspaceSettingsObjectsPayload
-	if !accountsHidden.IsNull() && !accountsHidden.IsUnknown() {
-		hidden := accountsHidden.ValueBool()
-		objects.Accounts = &workspaceObjectVisibilityPayload{Hidden: &hidden}
-	}
-	if !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() {
-		hidden := opportunitiesHidden.ValueBool()
-		objects.Opportunities = &workspaceObjectVisibilityPayload{Hidden: &hidden}
-	}
-	if objects.Accounts != nil || objects.Opportunities != nil {
-		payload.Objects = &objects
-	}
-	return payload
-}
-
 func newWorkspaceSettingsResource() resource.Resource {
 	return &workspaceSettingsResource{}
 }
@@ -316,15 +295,30 @@ func (r *workspaceSettingsResource) setState(ctx context.Context, state *tfsdk.S
 	setIDIdentity(ctx, identity, workspaceSettingsID, diags)
 }
 
-func (r *workspaceSettingsResource) write(ctx context.Context, config tfsdk.Config, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
-	var model workspaceSettingsResourceModel
-	diags.Append(config.Get(ctx, &model)...)
+func (r *workspaceSettingsResource) write(ctx context.Context, plan tfsdk.Plan, config tfsdk.Config, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+	var planModel, configModel workspaceSettingsResourceModel
+	diags.Append(plan.Get(ctx, &planModel)...)
+	diags.Append(config.Get(ctx, &configModel)...)
 	if diags.HasError() {
 		return
 	}
-	payload := buildUpdatePayload(ctx, model, diags)
+	planAccounts, planOpportunities := extractVisibilityFlags(ctx, planModel, diags)
+	cfgAccounts, cfgOpportunities := extractVisibilityFlags(ctx, configModel, diags)
 	if diags.HasError() {
 		return
+	}
+	var payload workspaceSettingsUpdatePayload
+	var objects workspaceSettingsObjectsPayload
+	if !cfgAccounts.IsNull() && !planAccounts.IsNull() && !planAccounts.IsUnknown() {
+		hidden := planAccounts.ValueBool()
+		objects.Accounts = &workspaceObjectVisibilityPayload{Hidden: &hidden}
+	}
+	if !cfgOpportunities.IsNull() && !planOpportunities.IsNull() && !planOpportunities.IsUnknown() {
+		hidden := planOpportunities.ValueBool()
+		objects.Opportunities = &workspaceObjectVisibilityPayload{Hidden: &hidden}
+	}
+	if objects.Accounts != nil || objects.Opportunities != nil {
+		payload.Objects = &objects
 	}
 	settings, err := updateWorkspaceSettings(ctx, r.client, payload)
 	if err != nil {
@@ -335,11 +329,11 @@ func (r *workspaceSettingsResource) write(ctx context.Context, config tfsdk.Conf
 }
 
 func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	r.write(ctx, req.Config, &resp.State, resp.Identity, &resp.Diagnostics)
+	r.write(ctx, req.Plan, req.Config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
 func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	r.write(ctx, req.Config, &resp.State, resp.Identity, &resp.Diagnostics)
+	r.write(ctx, req.Plan, req.Config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
 func (r *workspaceSettingsResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {

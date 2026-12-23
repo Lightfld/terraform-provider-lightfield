@@ -372,3 +372,53 @@ func TestWorkspaceSettingsSurfacesConfigLockError(t *testing.T) {
 		},
 	})
 }
+
+func TestWorkspaceSettingsRespectsIgnoreChanges(t *testing.T) {
+	f := newFakeWorkspaceSettingsAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = true
+    }
+    opportunities = {
+      hidden = true
+    }
+  }
+  lifecycle {
+    ignore_changes = [objects.opportunities.hidden]
+  }
+`),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("accounts").AtMapKey("hidden"), knownvalue.Bool(true)),
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("opportunities").AtMapKey("hidden"), knownvalue.Bool(true)),
+				},
+			},
+			{
+				// Change accounts.hidden to false while also changing the ignored opportunities.hidden to false.
+				// Because opportunities.hidden is ignored, Update must send the planned value (true), not the ignored config value (false).
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = false
+    }
+    opportunities = {
+      hidden = false
+    }
+  }
+  lifecycle {
+    ignore_changes = [objects.opportunities.hidden]
+  }
+`),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("accounts").AtMapKey("hidden"), knownvalue.Bool(false)),
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("opportunities").AtMapKey("hidden"), knownvalue.Bool(true)),
+				},
+			},
+		},
+	})
+}
