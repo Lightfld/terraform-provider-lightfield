@@ -48,7 +48,7 @@ resource "lightfield_workspace_settings" "this" {
 
 ### Destroying
 
-Destroying the resource resets built-in Accounts and Opportunities to shown (`hidden = false`). The plan warns before a reset.
+Destroying the resource clears the persisted built-in Accounts and Opportunities visibility overrides (resetting them to shown unless the legacy `hide-accounts-and-opportunities` feature flag is still enabled on the workspace). The plan warns before a reset.
 
 To stop managing workspace settings and leave them as they are, delete the resource block and add a `removed` block (Terraform 1.7 and later), or run `terraform state rm lightfield_workspace_settings.this`:
 

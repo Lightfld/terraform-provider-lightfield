@@ -26,6 +26,8 @@ type fakeWorkspaceSettingsAPI struct {
 	mu                  sync.Mutex
 	accountsHidden      bool
 	opportunitiesHidden bool
+	legacyFlagOn        bool
+	onPost              func()
 	failures            map[string]fakeFailure
 	requests            []fakeRequest
 }
@@ -81,7 +83,18 @@ func (f *fakeWorkspaceSettingsAPI) handle(w http.ResponseWriter, r *http.Request
 			fakeJSON(w, 400, map[string]any{"error": map[string]any{"code": "invalid_request", "message": err.Error()}})
 			return
 		}
+		if f.onPost != nil {
+			f.onPost()
+		}
 		f.requests = append(f.requests, fakeRequest{method: r.Method, path: r.URL.Path})
+		if f.legacyFlagOn && ((body.Objects != nil && body.Objects.Accounts != nil && body.Objects.Accounts.Hidden != nil && !*body.Objects.Accounts.Hidden) ||
+			(body.Objects != nil && body.Objects.Opportunities != nil && body.Objects.Opportunities.Hidden != nil && !*body.Objects.Opportunities.Hidden)) {
+			fakeJSON(w, 400, map[string]any{"error": map[string]any{
+				"code":    "invalid_request",
+				"message": "Accounts and Opportunities are hidden by the workspace legacy hide-accounts-and-opportunities feature flag.",
+			}})
+			return
+		}
 		nextAccounts := f.accountsHidden
 		nextOpportunities := f.opportunitiesHidden
 		if body.Objects != nil {
@@ -92,7 +105,7 @@ func (f *fakeWorkspaceSettingsAPI) handle(w http.ResponseWriter, r *http.Request
 				nextOpportunities = *body.Objects.Opportunities.Hidden
 			}
 		}
-		if nextAccounts && !nextOpportunities {
+		if nextAccounts && !nextOpportunities && !f.legacyFlagOn {
 			fakeJSON(w, 400, map[string]any{"error": map[string]any{
 				"code":    "invalid_request",
 				"message": "Accounts cannot be hidden while Opportunities are shown because every opportunity requires an account.",
@@ -102,6 +115,11 @@ func (f *fakeWorkspaceSettingsAPI) handle(w http.ResponseWriter, r *http.Request
 		f.accountsHidden = nextAccounts
 		f.opportunitiesHidden = nextOpportunities
 		fakeJSON(w, 200, f.response())
+	case http.MethodDelete:
+		f.requests = append(f.requests, fakeRequest{method: r.Method, path: r.URL.Path})
+		f.accountsHidden = false
+		f.opportunitiesHidden = false
+		fakeJSON(w, 200, f.response())
 	default:
 		fakeJSON(w, 405, map[string]any{"error": map[string]any{"code": "method_not_allowed", "message": "method not allowed"}})
 	}
@@ -110,8 +128,8 @@ func (f *fakeWorkspaceSettingsAPI) handle(w http.ResponseWriter, r *http.Request
 func (f *fakeWorkspaceSettingsAPI) response() workspaceSettingsResponse {
 	return workspaceSettingsResponse{
 		Objects: workspaceSettingsObjectsResponse{
-			Accounts:      workspaceObjectVisibilityResponse{Hidden: f.accountsHidden},
-			Opportunities: workspaceObjectVisibilityResponse{Hidden: f.opportunitiesHidden},
+			Accounts:      workspaceObjectVisibilityResponse{Hidden: f.accountsHidden || f.legacyFlagOn},
+			Opportunities: workspaceObjectVisibilityResponse{Hidden: f.opportunitiesHidden || f.legacyFlagOn},
 		},
 	}
 }
@@ -439,6 +457,151 @@ func TestWorkspaceSettingsRespectsIgnoreChanges(t *testing.T) {
 					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("accounts").AtMapKey("hidden"), knownvalue.Bool(false)),
 					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("opportunities").AtMapKey("hidden"), knownvalue.Bool(true)),
 				},
+			},
+		},
+	})
+}
+
+func TestWorkspaceSettingsIgnoreChangesAllowsConflictingLiteral(t *testing.T) {
+	f := newFakeWorkspaceSettingsAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = false
+    }
+    opportunities = {
+      hidden = true
+    }
+  }
+  lifecycle {
+    ignore_changes = [objects.opportunities.hidden]
+  }
+`),
+			},
+			{
+				// Setting accounts.hidden = true while changing the ignored opportunities.hidden literal to false
+				// must succeed because Terraform retains opportunities.hidden = true in the plan.
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = true
+    }
+    opportunities = {
+      hidden = false
+    }
+  }
+  lifecycle {
+    ignore_changes = [objects.opportunities.hidden]
+  }
+`),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("accounts").AtMapKey("hidden"), knownvalue.Bool(true)),
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("opportunities").AtMapKey("hidden"), knownvalue.Bool(true)),
+				},
+			},
+		},
+	})
+}
+
+func TestWorkspaceSettingsSavedPlanToleratesExternalChangeToOmittedField(t *testing.T) {
+	f := newFakeWorkspaceSettingsAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = true
+    }
+    opportunities = {
+      hidden = true
+    }
+  }
+`),
+			},
+			{
+				// Plan an Accounts update with Opportunities omitted; simulate an external change
+				// flipping opportunities.hidden to false between plan and apply.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.onPost = func() {
+						f.opportunitiesHidden = false
+						f.onPost = nil
+					}
+				},
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = false
+    }
+  }
+`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("opportunities").AtMapKey("hidden")),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("accounts").AtMapKey("hidden"), knownvalue.Bool(false)),
+					statecheck.ExpectKnownValue(workspaceSettingsAddress, tfjsonpath.New("objects").AtMapKey("opportunities").AtMapKey("hidden"), knownvalue.Bool(false)),
+				},
+			},
+		},
+	})
+}
+
+func TestWorkspaceSettingsDestroySucceedsUnderLegacyFlag(t *testing.T) {
+	f := newFakeWorkspaceSettingsAPI(t)
+	f.legacyFlagOn = true
+	f.accountsHidden = true
+	f.opportunitiesHidden = true
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.accountsHidden || f.opportunitiesHidden {
+				return fmt.Errorf("expected destroy to clear persisted visibility, got accounts=%v opportunities=%v", f.accountsHidden, f.opportunitiesHidden)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = true
+    }
+    opportunities = {
+      hidden = true
+    }
+  }
+`),
+				ResourceName:  workspaceSettingsAddress,
+				ImportState:   true,
+				ImportStateId: "workspace",
+			},
+			{
+				Config: f.config(`
+  objects = {
+    accounts = {
+      hidden = true
+    }
+    opportunities = {
+      hidden = true
+    }
+  }
+`),
+				Destroy: true,
 			},
 		},
 	})

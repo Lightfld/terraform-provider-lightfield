@@ -26,11 +26,10 @@ const (
 )
 
 var (
-	_ resource.ResourceWithConfigure      = (*workspaceSettingsResource)(nil)
-	_ resource.ResourceWithImportState    = (*workspaceSettingsResource)(nil)
-	_ resource.ResourceWithIdentity       = (*workspaceSettingsResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*workspaceSettingsResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithConfigure   = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithImportState = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithIdentity    = (*workspaceSettingsResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*workspaceSettingsResource)(nil)
 )
 
 var (
@@ -109,6 +108,10 @@ func updateWorkspaceSettings(ctx context.Context, client *apiClient, body worksp
 	var settings workspaceSettingsResponse
 	err := client.Post(ctx, workspaceSettingsPath, body, &settings)
 	return settings, err
+}
+
+func resetWorkspaceSettings(ctx context.Context, client *apiClient) error {
+	return client.Delete(ctx, workspaceSettingsPath, nil, nil)
 }
 
 type workspaceSettingsResource struct {
@@ -243,25 +246,12 @@ func checkVisibilityDependency(accountsHidden, opportunitiesHidden types.Bool, d
 	}
 }
 
-func (r *workspaceSettingsResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config workspaceSettingsResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, config, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	checkVisibilityDependency(accountsHidden, opportunitiesHidden, &resp.Diagnostics)
-}
-
 func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	destroying, creating := req.Plan.Raw.IsNull(), req.State.Raw.IsNull()
 	if !creating && destroying {
 		resp.Diagnostics.AddWarning(
 			"Workspace settings will be reset to defaults",
-			"Built-in Accounts and Opportunities will be shown. "+
+			"Persisted built-in Accounts and Opportunities visibility overrides will be cleared. "+
 				"To stop managing workspace settings and keep them as they are, use a `removed` block with `destroy = false` instead, or `terraform state rm`.",
 		)
 		return
@@ -278,37 +268,79 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	checkVisibilityDependency(accountsHidden, opportunitiesHidden, &resp.Diagnostics)
 
-	if r.client != nil && creating {
-		current, err := getWorkspaceSettings(ctx, r.client)
-		if err == nil {
-			// Only substitute the live value when the attribute is omitted from config;
-			// a configured value that is unknown until apply must not be treated as unchanged.
-			effectiveAccounts := accountsHidden
-			if cfgAccounts.IsNull() {
-				effectiveAccounts = types.BoolValue(current.Objects.Accounts.Hidden)
-			}
-			effectiveOpportunities := opportunitiesHidden
-			if cfgOpportunities.IsNull() {
-				effectiveOpportunities = types.BoolValue(current.Objects.Opportunities.Hidden)
-			}
-			checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
-			if resp.Diagnostics.HasError() {
-				return
-			}
-			if current.Objects.Accounts.Hidden || current.Objects.Opportunities.Hidden {
-				accountsDiffers := !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() != current.Objects.Accounts.Hidden
-				opportunitiesDiffers := !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() && opportunitiesHidden.ValueBool() != current.Objects.Opportunities.Hidden
-				if accountsDiffers || opportunitiesDiffers {
-					resp.Diagnostics.AddWarning(
-						"Workspace already has non-default visibility settings",
-						fmt.Sprintf("The workspace currently has: %s.\n\n", current.describe())+
-							"To adopt the existing settings instead, import the resource before applying, with `terraform import <address> workspace` or an `import` block; "+
-							"`terraform query` lists the workspace settings.",
-					)
+	if creating {
+		checkVisibilityDependency(accountsHidden, opportunitiesHidden, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if r.client != nil {
+			current, err := getWorkspaceSettings(ctx, r.client)
+			if err == nil {
+				// Only substitute the live value when the attribute is omitted from config;
+				// a configured value that is unknown until apply must not be treated as unchanged.
+				effectiveAccounts := accountsHidden
+				if cfgAccounts.IsNull() {
+					effectiveAccounts = types.BoolValue(current.Objects.Accounts.Hidden)
+				}
+				effectiveOpportunities := opportunitiesHidden
+				if cfgOpportunities.IsNull() {
+					effectiveOpportunities = types.BoolValue(current.Objects.Opportunities.Hidden)
+				}
+				checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+				if current.Objects.Accounts.Hidden || current.Objects.Opportunities.Hidden {
+					accountsDiffers := !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() != current.Objects.Accounts.Hidden
+					opportunitiesDiffers := !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() && opportunitiesHidden.ValueBool() != current.Objects.Opportunities.Hidden
+					if accountsDiffers || opportunitiesDiffers {
+						resp.Diagnostics.AddWarning(
+							"Workspace already has non-default visibility settings",
+							fmt.Sprintf("The workspace currently has: %s.\n\n", current.describe())+
+								"To adopt the existing settings instead, import the resource before applying, with `terraform import <address> workspace` or an `import` block; "+
+								"`terraform query` lists the workspace settings.",
+						)
+					}
 				}
 			}
+		}
+		return
+	}
+
+	// Updating an existing resource: validate against effective values (respecting ignore_changes
+	// in req.Plan) and leave omitted fields unknown when a write will occur so an external change
+	// between plan and apply cannot fail Terraform after the API write succeeds.
+	var prior workspaceSettingsResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	priorAccounts, priorOpportunities := extractVisibilityFlags(ctx, prior, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	effectiveAccounts := accountsHidden
+	if cfgAccounts.IsNull() {
+		effectiveAccounts = priorAccounts
+	}
+	effectiveOpportunities := opportunitiesHidden
+	if cfgOpportunities.IsNull() {
+		effectiveOpportunities = priorOpportunities
+	}
+	checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	accountsChanging := !cfgAccounts.IsNull() && (accountsHidden.IsUnknown() || !accountsHidden.Equal(priorAccounts))
+	opportunitiesChanging := !cfgOpportunities.IsNull() && (opportunitiesHidden.IsUnknown() || !opportunitiesHidden.Equal(priorOpportunities))
+	if accountsChanging || opportunitiesChanging {
+		if cfgAccounts.IsNull() {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("objects").AtName("accounts").AtName("hidden"), types.BoolUnknown())...)
+		}
+		if cfgOpportunities.IsNull() {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("objects").AtName("opportunities").AtName("hidden"), types.BoolUnknown())...)
 		}
 	}
 }
@@ -373,14 +405,7 @@ func (r *workspaceSettingsResource) Read(ctx context.Context, _ resource.ReadReq
 }
 
 func (r *workspaceSettingsResource) Delete(ctx context.Context, _ resource.DeleteRequest, resp *resource.DeleteResponse) {
-	shown := false
-	defaults := workspaceSettingsUpdatePayload{
-		Objects: &workspaceSettingsObjectsPayload{
-			Accounts:      &workspaceObjectVisibilityPayload{Hidden: &shown},
-			Opportunities: &workspaceObjectVisibilityPayload{Hidden: &shown},
-		},
-	}
-	if _, err := updateWorkspaceSettings(ctx, r.client, defaults); err != nil {
+	if err := resetWorkspaceSettings(ctx, r.client); err != nil {
 		resp.Diagnostics.AddError("Unable to reset workspace settings", describeAPIError(err).Error())
 	}
 }
