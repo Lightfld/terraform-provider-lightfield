@@ -248,6 +248,117 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 	}
 }
 
+type visibilityField struct {
+	name   string
+	config types.Bool
+	plan   types.Bool
+	prior  types.Bool
+}
+
+type visibilityFields struct {
+	accounts      visibilityField
+	opportunities visibilityField
+}
+
+func readVisibilityFields(ctx context.Context, config tfsdk.Config, plan tfsdk.Plan, prior *tfsdk.State, diags *diag.Diagnostics) visibilityFields {
+	var configModel, planModel workspaceSettingsResourceModel
+	diags.Append(config.Get(ctx, &configModel)...)
+	diags.Append(plan.Get(ctx, &planModel)...)
+	if diags.HasError() {
+		return visibilityFields{}
+	}
+	cfgAccounts, cfgOpportunities := extractVisibilityFlags(ctx, configModel, diags)
+	planAccounts, planOpportunities := extractVisibilityFlags(ctx, planModel, diags)
+	priorAccounts, priorOpportunities := types.BoolNull(), types.BoolNull()
+	if prior != nil {
+		var priorModel workspaceSettingsResourceModel
+		diags.Append(prior.Get(ctx, &priorModel)...)
+		if !diags.HasError() {
+			priorAccounts, priorOpportunities = extractVisibilityFlags(ctx, priorModel, diags)
+		}
+	}
+	return visibilityFields{
+		accounts: visibilityField{
+			name:   "accounts",
+			config: cfgAccounts,
+			plan:   planAccounts,
+			prior:  priorAccounts,
+		},
+		opportunities: visibilityField{
+			name:   "opportunities",
+			config: cfgOpportunities,
+			plan:   planOpportunities,
+			prior:  priorOpportunities,
+		},
+	}
+}
+
+func (f visibilityField) hiddenPath() path.Path {
+	return path.Root("objects").AtName(f.name).AtName("hidden")
+}
+
+func (f visibilityField) effectiveHiddenPath() path.Path {
+	return path.Root("objects").AtName(f.name).AtName("effective_hidden")
+}
+
+func (f visibilityField) isOmitted() bool {
+	return f.config.IsNull()
+}
+
+func (f visibilityField) hasKnownPlan() bool {
+	return !f.plan.IsNull() && !f.plan.IsUnknown()
+}
+
+// isPlanChanging reports whether ModifyPlan will schedule a write for this field
+// (including configured values that are unknown until apply).
+func (f visibilityField) isPlanChanging() bool {
+	return !f.isOmitted() && (f.plan.IsUnknown() || !f.plan.Equal(f.prior))
+}
+
+// isApplyChanging reports whether Update has a concrete changed value to send.
+func (f visibilityField) isApplyChanging() bool {
+	return !f.isOmitted() && f.hasKnownPlan() && !f.plan.Equal(f.prior)
+}
+
+func (f visibilityField) effectiveWithFallback(fallback types.Bool) types.Bool {
+	if f.isOmitted() {
+		return fallback
+	}
+	return f.plan
+}
+
+func (f visibilityField) payloadForCreate() *workspaceObjectVisibilityPayload {
+	if f.isOmitted() || !f.hasKnownPlan() {
+		return nil
+	}
+	hidden := f.plan.ValueBool()
+	return &workspaceObjectVisibilityPayload{Hidden: &hidden}
+}
+
+func (f visibilityField) payloadForUpdate() *workspaceObjectVisibilityPayload {
+	if !f.isApplyChanging() {
+		return nil
+	}
+	hidden := f.plan.ValueBool()
+	return &workspaceObjectVisibilityPayload{Hidden: &hidden}
+}
+
+func (f visibilityField) checkUnchangedDrift(live bool, diags *diag.Diagnostics) {
+	if f.isApplyChanging() || !f.hasKnownPlan() || live == f.plan.ValueBool() {
+		return
+	}
+	diags.AddAttributeError(
+		f.hiddenPath(),
+		"Workspace settings changed externally",
+		fmt.Sprintf(
+			"objects.%s.hidden is currently %t in the workspace, but this plan expects %t. Re-run `terraform plan` to refresh state before applying.",
+			f.name,
+			live,
+			f.plan.ValueBool(),
+		),
+	)
+}
+
 func checkVisibilityDependency(accountsHidden, opportunitiesHidden types.Bool, diags *diag.Diagnostics) {
 	if accountsHidden.IsNull() || accountsHidden.IsUnknown() || opportunitiesHidden.IsNull() || opportunitiesHidden.IsUnknown() {
 		return
@@ -272,26 +383,23 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 		return
 	}
 
-	var planned, config workspaceSettingsResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &planned)...)
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
-		return
+	var prior *tfsdk.State
+	if !creating {
+		prior = &req.State
 	}
-	accountsHidden, opportunitiesHidden := extractVisibilityFlags(ctx, planned, &resp.Diagnostics)
-	cfgAccounts, cfgOpportunities := extractVisibilityFlags(ctx, config, &resp.Diagnostics)
+	fields := readVisibilityFields(ctx, req.Config, req.Plan, prior, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	if creating {
-		checkVisibilityDependency(accountsHidden, opportunitiesHidden, &resp.Diagnostics)
+		checkVisibilityDependency(fields.accounts.plan, fields.opportunities.plan, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}
-		if !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() && cfgOpportunities.IsNull() {
+		if fields.accounts.hasKnownPlan() && fields.accounts.plan.ValueBool() && fields.opportunities.isOmitted() {
 			resp.Diagnostics.AddAttributeError(
-				path.Root("objects").AtName("accounts").AtName("hidden"),
+				fields.accounts.hiddenPath(),
 				"Invalid object visibility",
 				"Hiding Accounts requires explicitly setting `objects.opportunities.hidden = true` in this resource. "+
 					"Because creating or replacing this resource resets workspace settings before applying, omitting `objects.opportunities.hidden` would leave Accounts hidden while Opportunities are shown.",
@@ -303,21 +411,17 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 			if err == nil {
 				// Only substitute the live value when the attribute is omitted from config;
 				// a configured value that is unknown until apply must not be treated as unchanged.
-				effectiveAccounts := accountsHidden
-				if cfgAccounts.IsNull() {
-					effectiveAccounts = types.BoolValue(current.Objects.Accounts.Hidden)
-				}
-				effectiveOpportunities := opportunitiesHidden
-				if cfgOpportunities.IsNull() {
-					effectiveOpportunities = types.BoolValue(current.Objects.Opportunities.Hidden)
-				}
-				checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
+				checkVisibilityDependency(
+					fields.accounts.effectiveWithFallback(types.BoolValue(current.Objects.Accounts.Hidden)),
+					fields.opportunities.effectiveWithFallback(types.BoolValue(current.Objects.Opportunities.Hidden)),
+					&resp.Diagnostics,
+				)
 				if resp.Diagnostics.HasError() {
 					return
 				}
 				if current.Objects.Accounts.Hidden || current.Objects.Opportunities.Hidden {
-					accountsDiffers := !accountsHidden.IsNull() && !accountsHidden.IsUnknown() && accountsHidden.ValueBool() != current.Objects.Accounts.Hidden
-					opportunitiesDiffers := !opportunitiesHidden.IsNull() && !opportunitiesHidden.IsUnknown() && opportunitiesHidden.ValueBool() != current.Objects.Opportunities.Hidden
+					accountsDiffers := fields.accounts.hasKnownPlan() && fields.accounts.plan.ValueBool() != current.Objects.Accounts.Hidden
+					opportunitiesDiffers := fields.opportunities.hasKnownPlan() && fields.opportunities.plan.ValueBool() != current.Objects.Opportunities.Hidden
 					if accountsDiffers || opportunitiesDiffers {
 						resp.Diagnostics.AddWarning(
 							"Workspace already has non-default visibility settings",
@@ -335,39 +439,22 @@ func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource
 	// Updating an existing resource: validate against effective values (respecting ignore_changes
 	// in req.Plan) and leave omitted fields unknown when a write will occur so an external change
 	// between plan and apply cannot fail Terraform after the API write succeeds.
-	var prior workspaceSettingsResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	priorAccounts, priorOpportunities := extractVisibilityFlags(ctx, prior, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	effectiveAccounts := accountsHidden
-	if cfgAccounts.IsNull() {
-		effectiveAccounts = priorAccounts
-	}
-	effectiveOpportunities := opportunitiesHidden
-	if cfgOpportunities.IsNull() {
-		effectiveOpportunities = priorOpportunities
-	}
-	checkVisibilityDependency(effectiveAccounts, effectiveOpportunities, &resp.Diagnostics)
+	checkVisibilityDependency(
+		fields.accounts.effectiveWithFallback(fields.accounts.prior),
+		fields.opportunities.effectiveWithFallback(fields.opportunities.prior),
+		&resp.Diagnostics,
+	)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	accountsChanging := !cfgAccounts.IsNull() && (accountsHidden.IsUnknown() || !accountsHidden.Equal(priorAccounts))
-	opportunitiesChanging := !cfgOpportunities.IsNull() && (opportunitiesHidden.IsUnknown() || !opportunitiesHidden.Equal(priorOpportunities))
-	if accountsChanging || opportunitiesChanging {
-		if cfgAccounts.IsNull() {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("objects").AtName("accounts").AtName("hidden"), types.BoolUnknown())...)
+	if fields.accounts.isPlanChanging() || fields.opportunities.isPlanChanging() {
+		for _, f := range []visibilityField{fields.accounts, fields.opportunities} {
+			if f.isOmitted() {
+				resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, f.hiddenPath(), types.BoolUnknown())...)
+			}
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, f.effectiveHiddenPath(), types.BoolUnknown())...)
 		}
-		if cfgOpportunities.IsNull() {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("objects").AtName("opportunities").AtName("hidden"), types.BoolUnknown())...)
-		}
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("objects").AtName("accounts").AtName("effective_hidden"), types.BoolUnknown())...)
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("objects").AtName("opportunities").AtName("effective_hidden"), types.BoolUnknown())...)
 	}
 }
 
@@ -381,27 +468,15 @@ func (r *workspaceSettingsResource) setState(ctx context.Context, state *tfsdk.S
 }
 
 func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var planModel, configModel workspaceSettingsResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &planModel)...)
-	resp.Diagnostics.Append(req.Config.Get(ctx, &configModel)...)
+	fields := readVisibilityFields(ctx, req.Config, req.Plan, nil, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	planAccounts, planOpportunities := extractVisibilityFlags(ctx, planModel, &resp.Diagnostics)
-	cfgAccounts, cfgOpportunities := extractVisibilityFlags(ctx, configModel, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
+	objects := workspaceSettingsObjectsPayload{
+		Accounts:      fields.accounts.payloadForCreate(),
+		Opportunities: fields.opportunities.payloadForCreate(),
 	}
 	var payload workspaceSettingsUpdatePayload
-	var objects workspaceSettingsObjectsPayload
-	if !cfgAccounts.IsNull() && !planAccounts.IsNull() && !planAccounts.IsUnknown() {
-		hidden := planAccounts.ValueBool()
-		objects.Accounts = &workspaceObjectVisibilityPayload{Hidden: &hidden}
-	}
-	if !cfgOpportunities.IsNull() && !planOpportunities.IsNull() && !planOpportunities.IsUnknown() {
-		hidden := planOpportunities.ValueBool()
-		objects.Opportunities = &workspaceObjectVisibilityPayload{Hidden: &hidden}
-	}
 	if objects.Accounts != nil || objects.Opportunities != nil {
 		payload.Objects = &objects
 	}
@@ -414,22 +489,10 @@ func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.Cre
 }
 
 func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var priorModel, planModel, configModel workspaceSettingsResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &priorModel)...)
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &planModel)...)
-	resp.Diagnostics.Append(req.Config.Get(ctx, &configModel)...)
+	fields := readVisibilityFields(ctx, req.Config, req.Plan, &req.State, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	priorAccounts, priorOpportunities := extractVisibilityFlags(ctx, priorModel, &resp.Diagnostics)
-	planAccounts, planOpportunities := extractVisibilityFlags(ctx, planModel, &resp.Diagnostics)
-	cfgAccounts, cfgOpportunities := extractVisibilityFlags(ctx, configModel, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	accountsChanging := !cfgAccounts.IsNull() && !planAccounts.IsNull() && !planAccounts.IsUnknown() && !planAccounts.Equal(priorAccounts)
-	opportunitiesChanging := !cfgOpportunities.IsNull() && !planOpportunities.IsNull() && !planOpportunities.IsUnknown() && !planOpportunities.Equal(priorOpportunities)
 
 	// Check for external drift on unchanged fields pinned to a known value in the plan
 	// (for example via ignore_changes) before issuing the write, so applying a stale
@@ -439,43 +502,18 @@ func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.Upd
 		resp.Diagnostics.AddError("Unable to read current workspace settings", describeAPIError(err).Error())
 		return
 	}
-	if !accountsChanging && !planAccounts.IsNull() && !planAccounts.IsUnknown() && current.Objects.Accounts.Hidden != planAccounts.ValueBool() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("objects").AtName("accounts").AtName("hidden"),
-			"Workspace settings changed externally",
-			fmt.Sprintf(
-				"objects.accounts.hidden is currently %t in the workspace, but this plan expects %t. Re-run `terraform plan` to refresh state before applying.",
-				current.Objects.Accounts.Hidden,
-				planAccounts.ValueBool(),
-			),
-		)
-	}
-	if !opportunitiesChanging && !planOpportunities.IsNull() && !planOpportunities.IsUnknown() && current.Objects.Opportunities.Hidden != planOpportunities.ValueBool() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("objects").AtName("opportunities").AtName("hidden"),
-			"Workspace settings changed externally",
-			fmt.Sprintf(
-				"objects.opportunities.hidden is currently %t in the workspace, but this plan expects %t. Re-run `terraform plan` to refresh state before applying.",
-				current.Objects.Opportunities.Hidden,
-				planOpportunities.ValueBool(),
-			),
-		)
-	}
+	fields.accounts.checkUnchangedDrift(current.Objects.Accounts.Hidden, &resp.Diagnostics)
+	fields.opportunities.checkUnchangedDrift(current.Objects.Opportunities.Hidden, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	settings := current
-	if accountsChanging || opportunitiesChanging {
-		var objects workspaceSettingsObjectsPayload
-		if accountsChanging {
-			hidden := planAccounts.ValueBool()
-			objects.Accounts = &workspaceObjectVisibilityPayload{Hidden: &hidden}
-		}
-		if opportunitiesChanging {
-			hidden := planOpportunities.ValueBool()
-			objects.Opportunities = &workspaceObjectVisibilityPayload{Hidden: &hidden}
-		}
+	objects := workspaceSettingsObjectsPayload{
+		Accounts:      fields.accounts.payloadForUpdate(),
+		Opportunities: fields.opportunities.payloadForUpdate(),
+	}
+	if objects.Accounts != nil || objects.Opportunities != nil {
 		settings, err = updateWorkspaceSettings(ctx, r.client, workspaceSettingsUpdatePayload{Objects: &objects})
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to update workspace settings", describeAPIError(err).Error())
