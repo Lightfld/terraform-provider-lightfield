@@ -85,7 +85,11 @@ Optional:
 
 Optional:
 
-- `hidden` (Boolean) Whether built-in Accounts are hidden across the workspace (app, API, and agent tools).
+- `hidden` (Boolean) Persisted workspace setting for whether built-in Accounts are hidden across the workspace (app, API, and agent tools).
+
+Read-Only:
+
+- `effective_hidden` (Boolean) Effective visibility of built-in Accounts, accounting for both the persisted setting and the legacy `hide-accounts-and-opportunities` feature flag.
 
 
 <a id="nestedatt--objects--opportunities"></a>
@@ -93,7 +97,11 @@ Optional:
 
 Optional:
 
-- `hidden` (Boolean) Whether built-in Opportunities are hidden across the workspace (app, API, and agent tools).
+- `hidden` (Boolean) Persisted workspace setting for whether built-in Opportunities are hidden across the workspace (app, API, and agent tools).
+
+Read-Only:
+
+- `effective_hidden` (Boolean) Effective visibility of built-in Opportunities, accounting for both the persisted setting and the legacy `hide-accounts-and-opportunities` feature flag.
 
 ## Import
 
